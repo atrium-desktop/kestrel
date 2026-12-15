@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use kestrel_api::client::Client;
+use kestrel_api::client::{Client, DeviceResolutionError};
 use kestrel_api::{Action, AllowAll, ApiError, Authorizer, ProfileSettings, SecretBundle, Server};
 use kestrel_catalog::{Catalog, CatalogStores};
 use kestrel_controller::{Controller, ControllerConfig, ControllerPorts};
@@ -77,6 +77,10 @@ struct Env {
 
 impl Env {
     async fn start(authorizer: Arc<dyn Authorizer>) -> Self {
+        Self::start_with_config(authorizer, ControllerConfig::default()).await
+    }
+
+    async fn start_with_config(authorizer: Arc<dyn Authorizer>, config: ControllerConfig) -> Self {
         let bus = TestBus::start();
         let wlan = FakeWlan::new();
         let l3 = FakeL3::new();
@@ -100,7 +104,7 @@ impl Env {
         .await
         .unwrap();
         let controller = Controller::start(
-            ControllerConfig::default(),
+            config,
             ControllerPorts {
                 wlan: Arc::new(wlan.clone()),
                 l3: Arc::new(l3.clone()),
@@ -1219,5 +1223,264 @@ async fn server_wait_fault_reports_bus_name_loss() {
         "unexpected fault reason: {reason}"
     );
     server.stop().await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_device_tracks_activity_and_capabilities() {
+    use kestrel_ports::wlan::Capabilities;
+
+    let env = Env::start(Arc::new(AllowAll)).await;
+    let manager = env.client.manager().await.unwrap();
+    assert_eq!(
+        manager.default_device().await.unwrap().as_str(),
+        "/com/hihusky/Kestrel/Device/wlan0"
+    );
+    assert_eq!(manager.configured_default_device().await.unwrap(), "");
+
+    let (resolved, _) = env.client.resolve_device(None, None).await.unwrap();
+    assert_eq!(resolved, "wlan0");
+
+    env.wlan.add_device_with_capabilities(
+        "wlp3s0",
+        Capabilities {
+            station: true,
+            p2p: false,
+            access_point: false,
+        },
+    );
+    eventually("second device exported", || async {
+        env.client.devices().await.unwrap().len() == 2
+    })
+    .await;
+
+    let err = env.client.resolve_device(None, None).await.unwrap_err();
+    assert!(matches!(err, DeviceResolutionError::Ambiguous { .. }));
+
+    let (p2p_iface, _) = env.client.resolve_device(None, Some("p2p")).await.unwrap();
+    assert_eq!(p2p_iface, "wlan0");
+
+    env.wlan
+        .set_password(&Ssid::new("home").unwrap(), "passphrase");
+    let profile_path = manager
+        .add_profile(
+            settings(&[
+                ("ssid", Variant::from("home")),
+                ("security", Variant::from("wpa-personal")),
+                ("autoconnect", Variant::from(false)),
+            ]),
+            secrets("passphrase"),
+        )
+        .await
+        .unwrap();
+    env.client
+        .device("wlp3s0")
+        .await
+        .unwrap()
+        .connect(&profile_path.as_ref())
+        .await
+        .unwrap();
+    eventually(
+        "Manager.DefaultDevice updates to connected wlp3s0",
+        || async {
+            manager
+                .default_device()
+                .await
+                .is_ok_and(|p| p.as_str() == "/com/hihusky/Kestrel/Device/wlp3s0")
+        },
+    )
+    .await;
+    let (selected_any, _) = env.client.select_device(None).await.unwrap().unwrap();
+    assert_eq!(selected_any, "wlp3s0");
+    let (selected_p2p, _) = env
+        .client
+        .select_device(Some("p2p"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected_p2p, "wlan0");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_default_device_disambiguates_client_resolution() {
+    let config = ControllerConfig {
+        default_device: Some(InterfaceName::new("wlp3s0").unwrap()),
+        ..ControllerConfig::default()
+    };
+    let env = Env::start_with_config(Arc::new(AllowAll), config).await;
+    let manager = env.client.manager().await.unwrap();
+    assert_eq!(manager.configured_default_device().await.unwrap(), "wlp3s0");
+    assert_eq!(
+        manager.default_device().await.unwrap().as_str(),
+        "/com/hihusky/Kestrel/Device/wlan0"
+    );
+
+    env.wlan.add_device("wlp3s0");
+    eventually("DefaultDevice promotes configured wlp3s0", || async {
+        manager
+            .default_device()
+            .await
+            .is_ok_and(|p| p.as_str() == "/com/hihusky/Kestrel/Device/wlp3s0")
+    })
+    .await;
+    let (resolved, _) = env.client.resolve_device(None, None).await.unwrap();
+    assert_eq!(resolved, "wlp3s0");
+    let (default, _) = env.client.default_device().await.unwrap().unwrap();
+    assert_eq!(default, "wlp3s0");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_device_emits_properties_changed_and_handles_zero_devices() {
+    use futures_util::StreamExt;
+
+    let env = Env::start(Arc::new(AllowAll)).await;
+    let manager = env.client.manager().await.unwrap();
+    let mut stream = manager.receive_default_device_changed().await;
+    // Consume initial cached value if emitted.
+    let _ = tokio::time::timeout(Duration::from_millis(100), stream.next()).await;
+
+    // Remove the only adapter: DefaultDevice emits `/` and all client helpers handle 0 devices.
+    env.wlan
+        .remove_device(&InterfaceName::new("wlan0").unwrap());
+    let changed = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(prop) = stream.next().await {
+            if let Ok(path) = prop.get().await
+                && path.as_str() == "/"
+            {
+                return Some(path);
+            }
+        }
+        None
+    })
+    .await
+    .expect("PropertiesChanged timeout for empty default_device");
+    assert!(changed.is_some(), "expected DefaultDevice signal to '/'");
+    assert!(env.client.default_device().await.unwrap().is_none());
+    assert!(env.client.select_device(None).await.unwrap().is_none());
+    let err = env.client.resolve_device(None, None).await.unwrap_err();
+    assert!(matches!(
+        err,
+        DeviceResolutionError::NoDevices { capability: None }
+    ));
+
+    // Re-add a differently named adapter: DefaultDevice emits its new object path.
+    env.wlan.add_device("wlp3s0");
+    let promoted = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(prop) = stream.next().await {
+            if let Ok(path) = prop.get().await
+                && path.as_str() == "/com/hihusky/Kestrel/Device/wlp3s0"
+            {
+                return Some(path);
+            }
+        }
+        None
+    })
+    .await
+    .expect("PropertiesChanged timeout for added wlp3s0");
+    assert!(promoted.is_some());
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn select_and_resolve_respect_hotspot_p2p_and_capability_mismatch() {
+    use kestrel_ports::wlan::Capabilities;
+
+    let config = ControllerConfig {
+        default_device: Some(InterfaceName::new("wlp3s0").unwrap()),
+        ..ControllerConfig::default()
+    };
+    let env = Env::start_with_config(Arc::new(AllowAll), config).await;
+    // `wlan0` has full capabilities; add `wlan1` with full capabilities and `wlp3s0` station-only.
+    env.wlan.add_device("wlan1");
+    env.wlan.add_device_with_capabilities(
+        "wlp3s0",
+        Capabilities {
+            station: true,
+            p2p: false,
+            access_point: false,
+        },
+    );
+    eventually("all 3 devices exported", || async {
+        env.client.devices().await.unwrap().len() == 3
+    })
+    .await;
+
+    // Configured `wlp3s0` lacks P2P, so `resolve_device(None, Some("p2p"))` refuses to guess
+    // between `wlan0` and `wlan1` instead of misrouting to `wlp3s0`.
+    let err = env
+        .client
+        .resolve_device(None, Some("p2p"))
+        .await
+        .unwrap_err();
+    match err {
+        DeviceResolutionError::Ambiguous {
+            capability,
+            candidates,
+        } => {
+            assert_eq!(capability.as_deref(), Some("p2p"));
+            assert_eq!(candidates, vec!["wlan0", "wlan1"]);
+        }
+        other => panic!("expected Ambiguous for p2p, got {other:?}"),
+    }
+
+    // Starting a P2P session on `wlan1` makes `select_device(Some("p2p"))` prefer `wlan1`.
+    let session_path = env
+        .client
+        .p2p("wlan1")
+        .await
+        .unwrap()
+        .start_group(0, false)
+        .await
+        .unwrap();
+    let (selected_p2p, _) = env
+        .client
+        .select_device(Some("p2p"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected_p2p, "wlan1");
+    env.client
+        .session(session_path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    eventually("p2p session removed", || async {
+        env.client.sessions().await.unwrap().is_empty()
+    })
+    .await;
+
+    // Starting a hotspot on `wlan1` makes `select_device(Some("access-point"))` prefer `wlan1`.
+    let ap = settings(&[
+        ("ssid", Variant::from("lab")),
+        ("security", Variant::from("open")),
+    ]);
+    env.client
+        .hotspot("wlan1")
+        .await
+        .unwrap()
+        .start(ap, "")
+        .await
+        .unwrap();
+    eventually("hotspot active on wlan1", || async {
+        env.client
+            .hotspot("wlan1")
+            .await
+            .unwrap()
+            .state()
+            .await
+            .is_ok_and(|s| s == "active")
+    })
+    .await;
+    let (selected_ap, _) = env
+        .client
+        .select_device(Some("access-point"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected_ap, "wlan1");
     env.stop().await;
 }

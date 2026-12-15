@@ -7,7 +7,7 @@ use std::time::Duration;
 pub use kestrel_machines::hotspot::HotspotConfig;
 pub use kestrel_machines::p2p::SessionConfig;
 pub use kestrel_machines::station::StationConfig;
-use kestrel_model::{GoIntent, Ipv4Net};
+use kestrel_model::{GoIntent, InterfaceName, Ipv4Net};
 
 use crate::subnet::SubnetAllocator;
 
@@ -25,6 +25,8 @@ pub struct ControllerConfig {
     /// authorization).
     pub agent_timeout: Duration,
     pub wireless_enabled: bool,
+    /// Optional administrator-configured preferred wireless interface.
+    pub default_device: Option<InterfaceName>,
     /// Optional initial hardware rfkill state read before startup (`None`
     /// queries `WlanProvider::hardware_enabled`).
     pub hardware_enabled: Option<bool>,
@@ -41,6 +43,7 @@ impl Default for ControllerConfig {
             default_go_intent: GoIntent::default(),
             agent_timeout: Duration::from_secs(120),
             wireless_enabled: true,
+            default_device: None,
             hardware_enabled: None,
         }
     }

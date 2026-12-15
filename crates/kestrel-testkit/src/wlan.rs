@@ -152,15 +152,24 @@ impl FakeWlan {
     }
 
     pub fn add_device(&self, name: &str) -> InterfaceName {
+        let capabilities = Capabilities {
+            station: true,
+            p2p: self.p2p_capable,
+            access_point: self.ap_capable,
+        };
+        self.add_device_with_capabilities(name, capabilities)
+    }
+
+    pub fn add_device_with_capabilities(
+        &self,
+        name: &str,
+        capabilities: Capabilities,
+    ) -> InterfaceName {
         let name = InterfaceName::new(name).expect("valid name");
         let device = WlanDevice {
             name: name.clone(),
             address: Some(MacAddress::from_octets([2, 0, 0, 0, 0, 0xaa])),
-            capabilities: Capabilities {
-                station: true,
-                p2p: self.p2p_capable,
-                access_point: self.ap_capable,
-            },
+            capabilities,
             supported_security: self.supported_security.clone(),
         };
         {

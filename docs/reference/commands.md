@@ -35,13 +35,14 @@ kestrel-daemon [--config <PATH>] [--bus <BUS>]
 | `--version` / `-V` | — | — | Print version and exit. |
 | `--help` / `-h` | — | — | Print help for the command or subcommand. |
 
-#### Device Selection (`-d, --device <IFACE>` / `KESTREL_DEVICE`)
+#### Device Selection (`-d, --device <IFACE>` / `KESTREL_DEVICE` / `[wireless].default_device`)
 
 All single-device subcommands accept `-d, --device <IFACE>` (defaulting to `KESTREL_DEVICE` when set). When omitted:
 
-1. If exactly one device advertises the required capability (`access-point` for `hotspot`, `p2p` for `p2p`, any wireless device for `wifi`), it is selected automatically.
+1. If exactly one device advertises the required capability (`station` for `wifi`, `access-point` for `hotspot`, `p2p` for `p2p`), it is selected automatically.
 2. If no capable device exists, `kestrel` exits `1` with an error.
-3. If two or more capable devices exist, `kestrel` refuses to guess and lists the candidate interface names.
+3. If two or more capable devices exist and the administrator configured `[wireless].default_device` in `/etc/kestrel/kestrel.toml` (and that interface is present with the required capability), it is selected automatically.
+4. Otherwise, `kestrel` refuses to guess and lists the candidate interface names.
 
 #### Output Streams, Secrets, and Exit Codes
 
@@ -60,7 +61,7 @@ All single-device subcommands accept `-d, --device <IFACE>` (defaulting to `KEST
 
 | Command | Description |
 | :--- | :--- |
-| `kestrel status [DEVICE] [-w, --watch]` | Overview of radio state, hardware rfkill, online state, and all devices, or detailed status of one `DEVICE`. `--watch` redraws once per second until `Ctrl-C` and cannot be combined with `--json`. |
+| `kestrel status [DEVICE] [-w, --watch]` | Overview of radio state, hardware rfkill, online state, default device, and all devices, or detailed status of one `DEVICE`. `--watch` redraws once per second until `Ctrl-C` and cannot be combined with `--json`. |
 | `kestrel radio [on\|off]` | Query global software radio and hardware rfkill state (when omitted), or set `WirelessEnabled` persistently in `state.toml` (`on` / `off`; supports `--json`). |
 | `kestrel agent` | Register an interactive terminal agent (`com.hihusky.Kestrel.Agent`) for secret prompts, incoming P2P authorization, and WPS PIN display. Requires a TTY on `stdin`. Automatically re-registers if `kestrel-daemon` restarts. |
 | `kestrel monitor` | Stream D-Bus signals from `com.hihusky.Kestrel` until `Ctrl-C`. With `--json`, emits one JSON object per line (NDJSON). |

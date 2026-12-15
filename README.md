@@ -148,7 +148,8 @@ kestrel completions zsh                # bash | zsh | fish | elvish | powershell
 ```
 
 Single-device commands auto-select the unique capable wireless interface; on
-multi-radio hosts pass `-d <iface>` (or set `KESTREL_DEVICE`). An autonomous
+multi-radio hosts pass `-d <iface>`, set `KESTREL_DEVICE`, or configure
+`[wireless].default_device` in `/etc/kestrel/kestrel.toml`. An autonomous
 P2P group arms WPS push-button for one client; close it and start a new group
 for another.
 

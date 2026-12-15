@@ -124,7 +124,7 @@ List wireless devices detected by Kestrel:
 kestrel status
 ```
 
-When a host has a single wireless adapter, `kestrel` selects it automatically. On multi-radio hosts, pass `-d <iface>` (for example `-d wlp0s20f3`) or set `KESTREL_DEVICE`.
+When a host has a single wireless adapter, `kestrel` selects it automatically. On multi-radio hosts, pass `-d <iface>` (for example `-d wlp0s20f3`), set `KESTREL_DEVICE`, or configure `[wireless].default_device` in `/etc/kestrel/kestrel.toml`.
 
 Scan for nearby networks:
 

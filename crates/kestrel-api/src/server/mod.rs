@@ -341,6 +341,8 @@ impl Sync {
                     session::export(&self.shared, snapshot).await?;
                     sessions.insert(id);
                 }
+                drop(sessions);
+                manager::refresh(&self.shared).await?;
             }
             ControllerEvent::SessionRemoved(id) => {
                 let mut sessions = self.shared.exported.sessions.lock().await;
@@ -350,6 +352,8 @@ impl Sync {
                         .await?;
                     sessions.remove(&id);
                 }
+                drop(sessions);
+                manager::refresh(&self.shared).await?;
             }
             ControllerEvent::WirelessEnabled(_) | ControllerEvent::WirelessHardwareEnabled(_) => {
                 manager::refresh(&self.shared).await?;

@@ -30,7 +30,7 @@ Data and JSON always go to `stdout`; prompts, scan progress, empty-list notices,
 
 ## 2. Non-Interactive Workflows
 
-Kestrel never accepts passphrases, WPS PINs, or private key passphrases in command-line arguments (`argv`), preventing exposure in `/proc/<pid>/cmdline`. Use standard input flags and `-y` / `--no-wait` in scripts. On multi-radio hosts, pass `-d <iface>` (or export `KESTREL_DEVICE=<iface>`):
+Kestrel never accepts passphrases, WPS PINs, or private key passphrases in command-line arguments (`argv`), preventing exposure in `/proc/<pid>/cmdline`. Use standard input flags and `-y` / `--no-wait` in scripts. On multi-radio hosts, pass `-d <iface>`, export `KESTREL_DEVICE=<iface>`, or configure `[wireless].default_device` in `/etc/kestrel/kestrel.toml`:
 
 ```sh
 # Create a Wi-Fi profile without prompting

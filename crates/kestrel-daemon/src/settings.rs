@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kestrel_controller::{ControllerConfig, HotspotConfig, SessionConfig, StationConfig};
-use kestrel_model::{GoIntent, Ipv4Net};
+use kestrel_model::{GoIntent, InterfaceName, Ipv4Net};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -67,6 +67,7 @@ pub(crate) enum Authorization {
 pub(crate) struct Wireless {
     pub(crate) backend: WirelessBackend,
     pub(crate) enabled: bool,
+    pub(crate) default_device: Option<InterfaceName>,
 }
 
 impl Default for Wireless {
@@ -74,6 +75,7 @@ impl Default for Wireless {
         Self {
             backend: WirelessBackend::Auto,
             enabled: true,
+            default_device: None,
         }
     }
 }
@@ -269,6 +271,7 @@ impl Settings {
             default_go_intent: GoIntent::new(self.p2p.go_intent).unwrap_or_default(),
             agent_timeout: secs(t.agent),
             wireless_enabled: self.wireless.enabled,
+            default_device: self.wireless.default_device.clone(),
         }
     }
 }
@@ -288,6 +291,7 @@ mod tests {
     fn missing_file_means_defaults() {
         let settings = Settings::load(Path::new("/nonexistent/kestrel.toml")).unwrap();
         assert_eq!(settings.wireless.backend, WirelessBackend::Auto);
+        assert_eq!(settings.wireless.default_device, None);
         assert_eq!(settings.api.authorization, Authorization::Polkit);
         assert_eq!(settings.storage.secret_backend, SecretBackend::SystemdCreds);
     }
@@ -319,6 +323,7 @@ mod tests {
             r#"
             [wireless]
             backend = "iwd"
+            default_device = "wlp3s0"
             [storage]
             secret_backend = "systemd-creds-user"
             [p2p]
@@ -330,7 +335,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.wireless.backend, WirelessBackend::Iwd);
+        assert_eq!(
+            settings
+                .wireless
+                .default_device
+                .as_ref()
+                .map(InterfaceName::as_str),
+            Some("wlp3s0")
+        );
         let config = settings.controller_config();
+        assert_eq!(
+            config.default_device.as_ref().map(InterfaceName::as_str),
+            Some("wlp3s0")
+        );
         assert_eq!(config.default_go_intent.get(), 15);
         assert_eq!(config.station.associate_timeout, Duration::from_secs(45));
     }
@@ -353,5 +370,8 @@ mod tests {
         assert!(parse("[timeouts]\nagent = 121\n").is_err());
         assert!(parse("[nonsense]\n").is_err());
         assert!(parse("[wireless]\nbackend = \"connman\"\n").is_err());
+        assert!(parse("[wireless]\ndefault_device = \"\"\n").is_err());
+        assert!(parse("[wireless]\ndefault_device = \"eth/0\"\n").is_err());
+        assert!(parse("[wireless]\ndefault_device = \"abcdefghijklmnop\"\n").is_err());
     }
 }

@@ -37,10 +37,10 @@ The `kestrel` CLI (`crates/kestrel-cli`) adopts a strict, task-oriented grammar 
 ### 2. Zero-Boilerplate, Ambiguity-Safe Device Resolution
 
 - Single-device commands accept `-d, --device <IFACE>` (bound to `KESTREL_DEVICE`).
-- When omitted, the CLI filters available devices by the capability required by the subcommand (`access-point` for hotspot, `p2p` for Wi-Fi Direct, any wireless device for station):
+- When omitted, the CLI filters available devices by the capability required by the subcommand (`station` for station commands, `access-point` for hotspot, `p2p` for Wi-Fi Direct):
   - Exactly 1 capable device → auto-selected.
   - 0 capable devices → explicit error.
-  - 2 or more capable devices → explicit error listing the candidate interface names and instructing the caller to pass `-d/--device` (never silently picking the first device).
+  - 2 or more capable devices → if `[wireless].default_device` is configured and matches a capable device, it is selected automatically (see [ADR-0012](0012-northbound-default-device-selection.md)); otherwise an explicit error lists the candidate interface names and instructs the caller to pass `-d/--device`, set `KESTREL_DEVICE`, or configure `[wireless].default_device` (never silently picking the first device).
 
 ### 3. Wait-by-Default Asynchronous Semantics
 

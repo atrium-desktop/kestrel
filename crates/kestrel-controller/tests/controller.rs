@@ -1348,3 +1348,211 @@ async fn persistent_p2p_group_is_saved_and_reinvoked() {
     );
     env.controller.shutdown().await;
 }
+
+#[tokio::test]
+async fn default_device_prefers_active_connection() {
+    let wlan = FakeWlan::new();
+    let l3 = FakeL3::new();
+    let mut profile = home();
+    profile.autoconnect = false;
+    let profile_id = profile.id;
+    let profiles = MemoryProfiles::with(vec![profile]);
+    let secrets = MemorySecrets::default();
+    secrets.insert(profile_id, "secret-passphrase");
+    let certs = MemoryCerts::default();
+    let p2p_groups = MemoryP2pGroups::default();
+    let history = MemoryHistory::default();
+    let state = MemoryState::default();
+    wlan.set_visible(vec![bss("home")]);
+    wlan.set_password(&Ssid::new("home").unwrap(), "secret-passphrase");
+
+    let catalog = open_catalog(&profiles, &secrets, &certs, &p2p_groups, &history).await;
+    let controller = Controller::start(
+        ControllerConfig::default(),
+        ControllerPorts {
+            wlan: Arc::new(wlan.clone()),
+            l3: Arc::new(l3.clone()),
+            state: Arc::new(state.clone()),
+        },
+        catalog,
+    )
+    .await
+    .unwrap();
+    let handle = controller.handle();
+
+    assert_eq!(handle.radio().default_device().await.unwrap(), None);
+    assert_eq!(
+        handle.radio().configured_default_device().await.unwrap(),
+        None
+    );
+
+    let dev_a = wlan.add_device("wlan0");
+    let dev_b = wlan.add_device("wlp3s0");
+    eventually("both devices discovered", || async {
+        handle.devices().await.unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(
+        handle.radio().default_device().await.unwrap(),
+        Some(dev_a.clone())
+    );
+
+    handle.station().connect(&dev_b, profile_id).await.unwrap();
+    eventually("wlp3s0 connected", || async {
+        matches!(
+            handle.device(&dev_b).await.unwrap().station.state,
+            StationState::Connected { .. }
+        )
+    })
+    .await;
+    assert_eq!(
+        handle.radio().default_device().await.unwrap(),
+        Some(dev_b.clone())
+    );
+    controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn configured_default_device_survives_hotplug() {
+    let wlan = FakeWlan::new();
+    let l3 = FakeL3::new();
+    let mut profile = home();
+    profile.autoconnect = false;
+    let profile_id = profile.id;
+    let profiles = MemoryProfiles::with(vec![profile]);
+    let secrets = MemorySecrets::default();
+    secrets.insert(profile_id, "secret-passphrase");
+    let certs = MemoryCerts::default();
+    let p2p_groups = MemoryP2pGroups::default();
+    let history = MemoryHistory::default();
+    wlan.set_visible(vec![bss("home")]);
+    wlan.set_password(&Ssid::new("home").unwrap(), "secret-passphrase");
+    let first = wlan.add_device("wlan0");
+    let preferred = wlan.add_device("wlp3s0");
+
+    let catalog = open_catalog(&profiles, &secrets, &certs, &p2p_groups, &history).await;
+    let cfg = ControllerConfig {
+        default_device: Some(preferred.clone()),
+        ..ControllerConfig::default()
+    };
+    let controller = Controller::start(
+        cfg,
+        ControllerPorts {
+            wlan: Arc::new(wlan.clone()),
+            l3: Arc::new(l3.clone()),
+            state: Arc::new(MemoryState::default()),
+        },
+        catalog,
+    )
+    .await
+    .unwrap();
+    let handle = controller.handle();
+
+    assert_eq!(
+        handle.radio().configured_default_device().await.unwrap(),
+        Some(preferred.clone())
+    );
+    handle.station().connect(&first, profile_id).await.unwrap();
+    eventually("wlan0 connected", || async {
+        matches!(
+            handle.device(&first).await.unwrap().station.state,
+            StationState::Connected { .. }
+        )
+    })
+    .await;
+    assert_eq!(
+        handle.radio().default_device().await.unwrap(),
+        Some(preferred.clone())
+    );
+
+    wlan.remove_device(&preferred);
+    eventually("wlp3s0 removed", || async {
+        handle.devices().await.unwrap().len() == 1
+    })
+    .await;
+    assert_eq!(
+        handle.radio().default_device().await.unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(
+        handle.radio().configured_default_device().await.unwrap(),
+        Some(preferred.clone())
+    );
+
+    wlan.add_device("wlp3s0");
+    eventually("wlp3s0 re-added", || async {
+        handle.devices().await.unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(
+        handle.radio().default_device().await.unwrap(),
+        Some(preferred)
+    );
+    controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn default_device_tracks_hotspot_and_p2p_activity() {
+    let env = start_with(vec![], |_, _, _| {}).await;
+    let second = env.wlan.add_device("wlp3s0");
+    eventually("second device discovered", || async {
+        env.handle.devices().await.unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(
+        env.handle.radio().default_device().await.unwrap(),
+        Some(env.wlan0.clone())
+    );
+
+    // Active hotspot promotes `wlp3s0` above idle `wlan0`.
+    let ap_config = HotspotConfig {
+        ssid: Ssid::new("kestrel-ap").unwrap(),
+        security: HotspotSecurity::Open,
+        frequency: None,
+        hidden: false,
+    };
+    env.handle
+        .hotspot()
+        .start(&second, ap_config, None)
+        .await
+        .unwrap();
+    eventually("hotspot active on wlp3s0", || async {
+        env.handle.device(&second).await.unwrap().hotspot.state == "active"
+    })
+    .await;
+    assert_eq!(
+        env.handle.radio().default_device().await.unwrap(),
+        Some(second.clone())
+    );
+    env.handle.hotspot().stop(&second).await.unwrap();
+    eventually("hotspot stopped", || async {
+        env.handle.device(&second).await.unwrap().hotspot.state == "stopped"
+    })
+    .await;
+    assert_eq!(
+        env.handle.radio().default_device().await.unwrap(),
+        Some(env.wlan0.clone())
+    );
+
+    // Active P2P session promotes `wlp3s0` above idle `wlan0`, and closing restores it.
+    let session = env
+        .handle
+        .p2p()
+        .start_group(&second, None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.handle.radio().default_device().await.unwrap(),
+        Some(second.clone())
+    );
+    env.handle.p2p().close_session(session).await.unwrap();
+    eventually("p2p session closed", || async {
+        env.handle.p2p().sessions().await.unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        env.handle.radio().default_device().await.unwrap(),
+        Some(env.wlan0.clone())
+    );
+    env.controller.shutdown().await;
+}

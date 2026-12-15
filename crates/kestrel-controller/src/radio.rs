@@ -42,7 +42,8 @@ use crate::hotspot::{self, HotspotExecContext, HotspotJob};
 use crate::l3;
 use crate::p2p::{self, SessionExecContext, SessionJob};
 use crate::snapshot::{
-    ControllerEvent, DeviceSnapshot, HotspotStatusSnapshot, ScanEntry, SessionSnapshot,
+    ControllerEvent, DeviceSnapshot, HotspotStatusSnapshot, RadioSnapshot, ScanEntry,
+    SessionSnapshot,
 };
 use crate::station::{self, HistoryJob, StationExecContext, StationJob};
 use crate::subnet::SubnetAllocator;
@@ -63,12 +64,15 @@ pub(crate) enum Request {
         reply: Reply<()>,
     },
     StopHotspot(InterfaceName, Reply<()>),
+    RadioSnapshot(oneshot::Sender<RadioSnapshot>),
     WirelessEnabled(oneshot::Sender<bool>),
     SetWirelessEnabled(bool, oneshot::Sender<()>),
     WirelessHardwareEnabled(oneshot::Sender<bool>),
     SetHardwareEnabled(bool, oneshot::Sender<()>),
     SetSuspended(bool, oneshot::Sender<()>),
     OnlineState(oneshot::Sender<OnlineState>),
+    DefaultDevice(oneshot::Sender<Option<InterfaceName>>),
+    ConfiguredDefaultDevice(oneshot::Sender<Option<InterfaceName>>),
     P2pFind(InterfaceName, Duration, Reply<()>),
     P2pStopFind(InterfaceName, Reply<()>),
     P2pSetWfdSubelements(InterfaceName, Option<Vec<u8>>, Reply<()>),
@@ -495,6 +499,51 @@ impl RadioCoordinator {
             .unwrap_or(OnlineState::Offline)
     }
 
+    fn radio_snapshot(&self) -> RadioSnapshot {
+        RadioSnapshot {
+            wireless_enabled: self.wireless_enabled,
+            wireless_hardware_enabled: self.hardware_enabled,
+            online_state: self.online_state(),
+            default_device: self.default_device(),
+            configured_default_device: self.configured_default_device(),
+        }
+    }
+
+    fn configured_default_device(&self) -> Option<InterfaceName> {
+        self.config.default_device.clone()
+    }
+
+    fn default_device(&self) -> Option<InterfaceName> {
+        if let Some(configured) = &self.config.default_device
+            && self.devices.contains_key(configured)
+        {
+            return Some(configured.clone());
+        }
+        self.devices
+            .iter()
+            .max_by(|(name_a, dev_a), (name_b, dev_b)| {
+                Self::device_rank(dev_a)
+                    .cmp(&Self::device_rank(dev_b))
+                    .then_with(|| name_b.cmp(name_a))
+            })
+            .map(|(name, _)| name.clone())
+    }
+
+    fn device_rank(device: &Device) -> (u8, OnlineState, bool) {
+        let (activity, online) = match device.station.state() {
+            StationState::Connected { .. } => (4, device.l3.online),
+            StationState::Reconnecting { .. }
+            | StationState::ConfiguringL3 { .. }
+            | StationState::Associating { .. } => (3, OnlineState::Offline),
+            _ if device.hotspot.state().is_active_or_starting() || device.session.is_some() => {
+                (2, OnlineState::Offline)
+            }
+            StationState::Waiting { .. } => (1, OnlineState::Offline),
+            StationState::Idle | StationState::Disabled => (0, OnlineState::Offline),
+        };
+        (activity, online, device.info.capabilities.station)
+    }
+
     fn device_snapshot(&self, device: &Device) -> DeviceSnapshot {
         let profiles = self.catalog.profiles();
         let by_id: BTreeMap<ProfileId, &WifiProfile> = profiles.iter().map(|p| (p.id, p)).collect();
@@ -862,13 +911,12 @@ impl RadioCoordinator {
             machine,
             exec: Executor::spawn(self.session_ctx.clone(), run_session_job),
         };
-        self.emit(ControllerEvent::SessionAdded(Self::session_snapshot(
-            id, &session,
-        )));
+        let snapshot = Self::session_snapshot(id, &session);
         self.sessions.insert(id, session);
         if let Some(entry) = self.devices.get_mut(device) {
             entry.session = Some(id);
         }
+        self.emit(ControllerEvent::SessionAdded(snapshot));
         for command in commands {
             self.session_command(id, command);
         }
@@ -1512,12 +1560,15 @@ impl RadioCoordinator {
             | Request::SetAutoconnect(..)
             | Request::StartHotspot { .. }
             | Request::StopHotspot(..) => self.on_device_request(request),
-            Request::WirelessEnabled(..)
+            Request::RadioSnapshot(..)
+            | Request::WirelessEnabled(..)
             | Request::SetWirelessEnabled(..)
             | Request::WirelessHardwareEnabled(..)
             | Request::SetHardwareEnabled(..)
             | Request::SetSuspended(..)
             | Request::OnlineState(..)
+            | Request::DefaultDevice(..)
+            | Request::ConfiguredDefaultDevice(..)
             | Request::SetAgent(..) => self.on_radio_request(request),
             other => self.on_p2p_request(other),
         }
@@ -1615,6 +1666,9 @@ impl RadioCoordinator {
 
     fn on_radio_request(&mut self, request: Request) {
         match request {
+            Request::RadioSnapshot(reply) => {
+                let _ = reply.send(self.radio_snapshot());
+            }
             Request::WirelessEnabled(reply) => {
                 let _ = reply.send(self.wireless_enabled);
             }
@@ -1634,6 +1688,12 @@ impl RadioCoordinator {
             }
             Request::OnlineState(reply) => {
                 let _ = reply.send(self.online_state());
+            }
+            Request::DefaultDevice(reply) => {
+                let _ = reply.send(self.default_device());
+            }
+            Request::ConfiguredDefaultDevice(reply) => {
+                let _ = reply.send(self.configured_default_device());
             }
             Request::SetAgent(agent, reply) => {
                 tracing::info!(registered = agent.is_some(), "agent changed");

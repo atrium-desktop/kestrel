@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, ValueEnum};
-use kestrel_api::client::{Client, DeviceProxy, ProfileProxy};
+use kestrel_api::client::{Client, DeviceProxy, DeviceResolutionError, ProfileProxy};
 use kestrel_api::{ProfileSettings, SecretBundle};
 use kestrel_model::ProfileSecurity;
 use serde_json::{Value, json};
@@ -74,10 +74,19 @@ impl From<zbus::Error> for CliError {
     }
 }
 
+impl From<DeviceResolutionError> for CliError {
+    fn from(error: DeviceResolutionError) -> Self {
+        match error {
+            DeviceResolutionError::Dbus(dbus) => Self::from(dbus),
+            other => Self::Runtime(other.to_string()),
+        }
+    }
+}
+
 /// Optional `-d / --device` flag shared across single-device commands.
 #[derive(Debug, Default, Clone, Args)]
 pub(crate) struct DeviceOpt {
-    /// Wireless interface name (auto-selected when only one capable device exists).
+    /// Wireless interface name (auto-selected when unique or configured via `[wireless].default_device`).
     #[arg(
         short = 'd',
         long = "device",
@@ -100,58 +109,18 @@ impl OnOff {
     }
 }
 
-/// Resolves a wireless device from an explicit interface name or auto-selects
-/// the unique device advertising `required_capability` (or any wireless device
-/// when `None`). Ambiguity across multiple devices is always an error.
+/// Resolves a wireless device from an explicit interface name, the unique
+/// device advertising `required_capability`, or the administrator-configured
+/// `[wireless].default_device` when multiple capable devices exist.
 pub(crate) async fn resolve_device(
     client: &Client,
     explicit: Option<&str>,
     required_capability: Option<&str>,
 ) -> CliResult<(String, DeviceProxy<'static>)> {
-    if let Some(name) = explicit {
-        let proxy = client.device(name).await?;
-        return Ok((name.to_owned(), proxy));
-    }
-
-    let devices = client.devices().await?;
-    let mut candidates = Vec::new();
-    for proxy in devices {
-        if let Some(cap) = required_capability {
-            let caps = proxy.capabilities().await?;
-            if !caps.iter().any(|item| item == cap) {
-                continue;
-            }
-        }
-        let iface = proxy.interface().await?;
-        candidates.push((iface, proxy));
-    }
-    candidates.sort_by(|a, b| a.0.cmp(&b.0));
-
-    match candidates.len() {
-        1 => {
-            let (iface, _) = candidates.remove(0);
-            // Re-open via `client.device()` so the returned proxy has default property
-            // caching enabled and supports `receive_*_changed()` streams.
-            let proxy = client.device(&iface).await?;
-            Ok((iface, proxy))
-        }
-        0 => {
-            if let Some(cap) = required_capability {
-                Err(CliError::runtime(format!(
-                    "no {cap}-capable wireless devices found"
-                )))
-            } else {
-                Err(CliError::runtime("no wireless devices found"))
-            }
-        }
-        _ => {
-            let names: Vec<&str> = candidates.iter().map(|(name, _)| name.as_str()).collect();
-            Err(CliError::runtime(format!(
-                "multiple wireless devices found ({}); specify one with -d/--device",
-                names.join(", ")
-            )))
-        }
-    }
+    client
+        .resolve_device(explicit, required_capability)
+        .await
+        .map_err(CliError::from)
 }
 
 pub(crate) fn print(json: bool, value: &Value, human: impl FnOnce()) {

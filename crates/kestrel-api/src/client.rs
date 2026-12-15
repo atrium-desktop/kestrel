@@ -4,7 +4,8 @@
 
 #![allow(missing_docs)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use zbus::{OwnedObjectPath, OwnedVariant};
 
@@ -29,6 +30,10 @@ pub trait Manager {
     fn wireless_hardware_enabled(&self) -> zbus::Result<bool>;
     #[zbus(property)]
     fn online_state(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn default_device(&self) -> zbus::Result<OwnedObjectPath>;
+    #[zbus(property)]
+    fn configured_default_device(&self) -> zbus::Result<String>;
     fn set_wireless_enabled(&self, enabled: bool) -> zbus::Result<()>;
     fn add_profile(
         &self,
@@ -263,6 +268,181 @@ pub trait Session {
 
 type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedVariant>>>;
 
+/// Failure to unambiguously resolve a wireless device for an explicit or
+/// interactive command.
+#[derive(Debug)]
+pub enum DeviceResolutionError {
+    /// No wireless device (optionally advertising `capability`) is present.
+    NoDevices { capability: Option<String> },
+    /// Multiple capable devices are present and none was selected explicitly
+    /// or via `[wireless].default_device`.
+    Ambiguous {
+        capability: Option<String>,
+        candidates: Vec<String>,
+    },
+    /// Underlying D-Bus transport or method failure.
+    Dbus(zbus::Error),
+}
+
+impl fmt::Display for DeviceResolutionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDevices {
+                capability: Some(cap),
+            } => write!(f, "no {cap}-capable wireless devices found"),
+            Self::NoDevices { capability: None } => write!(f, "no wireless devices found"),
+            Self::Ambiguous {
+                capability: Some(cap),
+                candidates,
+            } => write!(
+                f,
+                "multiple {cap}-capable wireless devices found ({}); specify one with -d/--device, KESTREL_DEVICE, or [wireless].default_device",
+                candidates.join(", ")
+            ),
+            Self::Ambiguous {
+                capability: None,
+                candidates,
+            } => write!(
+                f,
+                "multiple wireless devices found ({}); specify one with -d/--device, KESTREL_DEVICE, or [wireless].default_device",
+                candidates.join(", ")
+            ),
+            Self::Dbus(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DeviceResolutionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Dbus(error) => Some(error),
+            Self::NoDevices { .. } | Self::Ambiguous { .. } => None,
+        }
+    }
+}
+
+impl From<zbus::Error> for DeviceResolutionError {
+    fn from(error: zbus::Error) -> Self {
+        Self::Dbus(error)
+    }
+}
+
+fn device_state_rank(
+    state: &str,
+    online_state: &str,
+    hotspot_active: bool,
+    has_active_session: bool,
+    station_capable: bool,
+) -> (u8, u8, bool) {
+    let online = match online_state {
+        "online" => 3,
+        "partial" => 2,
+        "unknown" => 1,
+        _ => 0,
+    };
+    let (activity, effective_online) = match state {
+        "connected" => (4, online),
+        "reconnecting" | "configuring-l3" | "associating" => (3, 0),
+        _ if hotspot_active || has_active_session => (2, 0),
+        "waiting" => (1, 0),
+        _ => (0, 0),
+    };
+    (activity, effective_online, station_capable)
+}
+
+#[derive(Debug)]
+struct ManagedDevice {
+    path: String,
+    interface: String,
+    capabilities: Vec<String>,
+    state: String,
+    online_state: String,
+    hotspot_active: bool,
+    has_active_session: bool,
+}
+
+fn variant_string(props: &HashMap<String, OwnedVariant>, key: &str) -> String {
+    props
+        .get(key)
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| String::try_from(value).ok())
+        .unwrap_or_default()
+}
+
+fn variant_strings(props: &HashMap<String, OwnedVariant>, key: &str) -> Vec<String> {
+    props
+        .get(key)
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| Vec::<String>::try_from(value).ok())
+        .unwrap_or_default()
+}
+
+fn variant_path(props: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
+    props
+        .get(key)
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| OwnedObjectPath::try_from(value).ok())
+        .map(|path| path.as_str().to_owned())
+}
+
+fn extract_managed_devices(objects: &Objects) -> Vec<ManagedDevice> {
+    let active_session_devices: HashSet<String> = objects
+        .values()
+        .filter_map(|interfaces| interfaces.get("com.hihusky.Kestrel.Session"))
+        .filter(|props| !matches!(variant_string(props, "State").as_str(), "closed" | "failed"))
+        .filter_map(|props| variant_path(props, "Device"))
+        .collect();
+
+    let mut devices = Vec::new();
+    for (path, interfaces) in objects {
+        let Some(dev) = interfaces.get("com.hihusky.Kestrel.Device") else {
+            continue;
+        };
+        let interface = variant_string(dev, "Interface");
+        if interface.is_empty() {
+            continue;
+        }
+        let hotspot_active = interfaces
+            .get("com.hihusky.Kestrel.Hotspot")
+            .is_some_and(|hs| {
+                matches!(
+                    variant_string(hs, "State").as_str(),
+                    "starting" | "configuring-l3" | "active"
+                )
+            });
+        let path_str = path.as_str().to_owned();
+        let has_active_session = active_session_devices.contains(&path_str);
+        devices.push(ManagedDevice {
+            path: path_str,
+            interface,
+            capabilities: variant_strings(dev, "Capabilities"),
+            state: variant_string(dev, "State"),
+            online_state: variant_string(dev, "OnlineState"),
+            hotspot_active,
+            has_active_session,
+        });
+    }
+    devices.sort_by(|a, b| a.interface.cmp(&b.interface));
+    devices
+}
+
+impl ManagedDevice {
+    fn has_capability(&self, required: Option<&str>) -> bool {
+        required.is_none_or(|cap| self.capabilities.iter().any(|item| item == cap))
+    }
+
+    fn rank(&self) -> (u8, u8, bool) {
+        let station_capable = self.capabilities.iter().any(|item| item == "station");
+        device_state_rank(
+            &self.state,
+            &self.online_state,
+            self.hotspot_active,
+            self.has_active_session,
+            station_capable,
+        )
+    }
+}
+
 /// A connection to the Kestrel service.
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -288,6 +468,13 @@ impl Client {
 
     pub async fn manager(&self) -> zbus::Result<ManagerProxy<'static>> {
         ManagerProxy::new(&self.connection).await
+    }
+
+    async fn manager_uncached(&self) -> zbus::Result<ManagerProxy<'static>> {
+        ManagerProxy::builder(&self.connection)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
     }
 
     async fn objects(&self) -> zbus::Result<Objects> {
@@ -344,6 +531,116 @@ impl Client {
             .path(crate::device_path(&name))
             .build()
             .await
+    }
+
+    /// Returns the daemon's current default wireless device (`Manager.DefaultDevice`),
+    /// or `None` when no wireless devices are present.
+    pub async fn default_device(&self) -> zbus::Result<Option<(String, DeviceProxy<'static>)>> {
+        let path = self.manager_uncached().await?.default_device().await?;
+        if path.as_str() == "/" {
+            return Ok(None);
+        }
+        let Some(iface) = crate::device_from_path(path.as_str()) else {
+            return Ok(None);
+        };
+        let name = iface.into_string();
+        let proxy = self.device(&name).await?;
+        Ok(Some((name, proxy)))
+    }
+
+    /// Resolves a wireless device unambiguously for CLI or scripted callers.
+    ///
+    /// Precedence:
+    /// 1. `explicit` interface name, when supplied.
+    /// 2. The unique device advertising `required_capability` (or any device when `None`).
+    /// 3. On multi-radio hosts, the administrator-configured `[wireless].default_device`
+    ///    (`Manager.ConfiguredDefaultDevice`) when it is present and satisfies `required_capability`.
+    /// 4. Otherwise returns [`DeviceResolutionError::Ambiguous`] without guessing.
+    pub async fn resolve_device(
+        &self,
+        explicit: Option<&str>,
+        required_capability: Option<&str>,
+    ) -> Result<(String, DeviceProxy<'static>), DeviceResolutionError> {
+        if let Some(name) = explicit {
+            let proxy = self.device(name).await?;
+            return Ok((name.to_owned(), proxy));
+        }
+
+        let objects = self.objects().await?;
+        let mut candidates: Vec<String> = extract_managed_devices(&objects)
+            .into_iter()
+            .filter(|dev| dev.has_capability(required_capability))
+            .map(|dev| dev.interface)
+            .collect();
+
+        match candidates.len() {
+            1 => {
+                let iface = candidates.remove(0);
+                let proxy = self.device(&iface).await?;
+                Ok((iface, proxy))
+            }
+            0 => Err(DeviceResolutionError::NoDevices {
+                capability: required_capability.map(str::to_owned),
+            }),
+            _ => {
+                let configured = self
+                    .manager_uncached()
+                    .await?
+                    .configured_default_device()
+                    .await?;
+                if !configured.is_empty() && candidates.iter().any(|name| name == &configured) {
+                    let proxy = self.device(&configured).await?;
+                    return Ok((configured, proxy));
+                }
+                Err(DeviceResolutionError::Ambiguous {
+                    capability: required_capability.map(str::to_owned),
+                    candidates,
+                })
+            }
+        }
+    }
+
+    /// Best-effort automatic device selection for desktop shells and non-interactive
+    /// consumers that always want a preferred capable radio when at least one exists.
+    ///
+    /// Prefers `Manager.DefaultDevice` when it satisfies `required_capability`, and
+    /// otherwise picks the highest-activity capable device (matching the daemon's
+    /// station, hotspot, and P2P activity ranking and breaking ties lexicographically
+    /// by interface name).
+    pub async fn select_device(
+        &self,
+        required_capability: Option<&str>,
+    ) -> zbus::Result<Option<(String, DeviceProxy<'static>)>> {
+        let default_path = self.manager_uncached().await?.default_device().await?;
+        let objects = self.objects().await?;
+        let devices = extract_managed_devices(&objects);
+
+        if default_path.as_str() != "/"
+            && let Some(preferred) = devices.iter().find(|dev| {
+                dev.path == default_path.as_str() && dev.has_capability(required_capability)
+            })
+        {
+            let proxy = self.device(&preferred.interface).await?;
+            return Ok(Some((preferred.interface.clone(), proxy)));
+        }
+
+        let best = devices
+            .iter()
+            .filter(|dev| dev.has_capability(required_capability))
+            .max_by(|a, b| {
+                a.rank()
+                    .cmp(&b.rank())
+                    // Prefer lexicographically smaller interface name on ties.
+                    .then_with(|| b.interface.cmp(&a.interface))
+            });
+
+        match best {
+            Some(dev) => {
+                let proxy = self.device(&dev.interface).await?;
+                Ok(Some((dev.interface.clone(), proxy)))
+            }
+            None => Ok(None),
+        }
     }
 
     pub async fn p2p(&self, name: &str) -> zbus::Result<P2pProxy<'static>> {

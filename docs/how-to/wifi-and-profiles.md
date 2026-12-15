@@ -4,7 +4,7 @@ This guide covers everyday wireless station tasks: inspecting devices, scanning,
 
 For 802.1X / WPA-Enterprise profiles and certificates, see [802.1X Enterprise Wi-Fi and Certificates](enterprise-8021x.md).
 
-> On hosts with a single wireless adapter, `kestrel` selects it automatically. On multi-radio hosts, pass `-d <iface>` (or export `KESTREL_DEVICE=<iface>`).
+> On hosts with a single wireless adapter, `kestrel` selects it automatically. On multi-radio hosts, pass `-d <iface>`, export `KESTREL_DEVICE=<iface>`, or configure `[wireless].default_device` in `/etc/kestrel/kestrel.toml`.
 
 ---
 

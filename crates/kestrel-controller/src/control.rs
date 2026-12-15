@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::error::ControllerError;
 use crate::radio::{Msg, Request};
-use crate::snapshot::{ControllerEvent, DeviceSnapshot, SessionSnapshot};
+use crate::snapshot::{ControllerEvent, DeviceSnapshot, RadioSnapshot, SessionSnapshot};
 
 async fn ask<T>(
     tx: &mpsc::UnboundedSender<Msg>,
@@ -347,6 +347,10 @@ impl fmt::Debug for RadioControl {
 }
 
 impl RadioControl {
+    pub async fn snapshot(&self) -> Result<RadioSnapshot, ControllerError> {
+        ask(&self.tx, Request::RadioSnapshot).await
+    }
+
     pub async fn wireless_enabled(&self) -> Result<bool, ControllerError> {
         ask(&self.tx, Request::WirelessEnabled).await
     }
@@ -375,6 +379,16 @@ impl RadioControl {
 
     pub async fn online_state(&self) -> Result<OnlineState, ControllerError> {
         ask(&self.tx, Request::OnlineState).await
+    }
+
+    pub async fn default_device(&self) -> Result<Option<InterfaceName>, ControllerError> {
+        ask(&self.tx, Request::DefaultDevice).await
+    }
+
+    pub async fn configured_default_device(
+        &self,
+    ) -> Result<Option<InterfaceName>, ControllerError> {
+        ask(&self.tx, Request::ConfiguredDefaultDevice).await
     }
 
     pub async fn set_agent(&self, agent: Option<Arc<dyn Agent>>) -> Result<(), ControllerError> {

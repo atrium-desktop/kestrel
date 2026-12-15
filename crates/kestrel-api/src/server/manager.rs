@@ -8,8 +8,16 @@ use super::Shared;
 use super::agent::DbusAgent;
 use crate::{
     API_VERSION, Action, ApiError, ProfileSettings, ROOT_PATH, SecretBundle, cert_path,
-    profile_from_settings, profile_path, secrets_from_bundle,
+    device_path, profile_from_settings, profile_path, secrets_from_bundle,
 };
+
+fn no_device_path() -> OwnedObjectPath {
+    OwnedObjectPath::try_from("/").expect("valid path")
+}
+
+fn default_device_path(name: Option<&kestrel_model::InterfaceName>) -> OwnedObjectPath {
+    name.map_or_else(no_device_path, device_path)
+}
 
 #[derive(Debug)]
 pub(crate) struct Manager {
@@ -17,19 +25,25 @@ pub(crate) struct Manager {
     wireless_enabled: bool,
     wireless_hardware_enabled: bool,
     online_state: OnlineState,
+    default_device: OwnedObjectPath,
+    configured_default_device: String,
 }
 
 impl Manager {
     pub(crate) async fn new(shared: Shared) -> Result<Self, ApiError> {
-        let radio = shared.controller.radio();
-        let wireless_enabled = radio.wireless_enabled().await?;
-        let wireless_hardware_enabled = radio.wireless_hardware_enabled().await?;
-        let online_state = radio.online_state().await?;
+        let snapshot = shared.controller.radio().snapshot().await?;
+        let default_device = default_device_path(snapshot.default_device.as_ref());
+        let configured_default_device = snapshot
+            .configured_default_device
+            .map(kestrel_model::InterfaceName::into_string)
+            .unwrap_or_default();
         Ok(Self {
             shared,
-            wireless_enabled,
-            wireless_hardware_enabled,
-            online_state,
+            wireless_enabled: snapshot.wireless_enabled,
+            wireless_hardware_enabled: snapshot.wireless_hardware_enabled,
+            online_state: snapshot.online_state,
+            default_device,
+            configured_default_device,
         })
     }
 }
@@ -40,35 +54,43 @@ pub(crate) async fn refresh(shared: &Shared) -> zbus::Result<()> {
         .object_server()
         .interface::<_, Manager>(ROOT_PATH)
         .await?;
-    let radio = shared.controller.radio();
-    let enabled = radio
-        .wireless_enabled()
+    let snapshot = shared
+        .controller
+        .radio()
+        .snapshot()
         .await
         .map_err(|e| zbus::Error::Failure(e.to_string()))?;
-    let hardware_enabled = radio
-        .wireless_hardware_enabled()
-        .await
-        .map_err(|e| zbus::Error::Failure(e.to_string()))?;
-    let online_state = radio
-        .online_state()
-        .await
-        .map_err(|e| zbus::Error::Failure(e.to_string()))?;
+    let default_device = default_device_path(snapshot.default_device.as_ref());
+    let configured_default_device = snapshot
+        .configured_default_device
+        .map(kestrel_model::InterfaceName::into_string)
+        .unwrap_or_default();
     let mut guard = iface.get_mut().await;
-    if guard.wireless_enabled != enabled {
-        guard.wireless_enabled = enabled;
+    if guard.wireless_enabled != snapshot.wireless_enabled {
+        guard.wireless_enabled = snapshot.wireless_enabled;
         guard
             .wireless_enabled_changed(iface.signal_emitter())
             .await?;
     }
-    if guard.wireless_hardware_enabled != hardware_enabled {
-        guard.wireless_hardware_enabled = hardware_enabled;
+    if guard.wireless_hardware_enabled != snapshot.wireless_hardware_enabled {
+        guard.wireless_hardware_enabled = snapshot.wireless_hardware_enabled;
         guard
             .wireless_hardware_enabled_changed(iface.signal_emitter())
             .await?;
     }
-    if guard.online_state != online_state {
-        guard.online_state = online_state;
+    if guard.online_state != snapshot.online_state {
+        guard.online_state = snapshot.online_state;
         guard.online_state_changed(iface.signal_emitter()).await?;
+    }
+    if guard.default_device != default_device {
+        guard.default_device = default_device;
+        guard.default_device_changed(iface.signal_emitter()).await?;
+    }
+    if guard.configured_default_device != configured_default_device {
+        guard.configured_default_device = configured_default_device;
+        guard
+            .configured_default_device_changed(iface.signal_emitter())
+            .await?;
     }
     Ok(())
 }
@@ -95,6 +117,16 @@ impl Manager {
     #[zbus(property)]
     fn online_state(&self) -> &str {
         self.online_state.as_str()
+    }
+
+    #[zbus(property)]
+    fn default_device(&self) -> OwnedObjectPath {
+        self.default_device.clone()
+    }
+
+    #[zbus(property)]
+    fn configured_default_device(&self) -> &str {
+        &self.configured_default_device
     }
 
     async fn set_wireless_enabled(

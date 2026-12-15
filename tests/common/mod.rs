@@ -114,6 +114,19 @@ impl TestEnv {
 
     /// Starts an in-memory environment with a custom [`Authorizer`].
     pub async fn start_with_authorizer(authorizer: Arc<dyn Authorizer>, disk_stores: bool) -> Self {
+        Self::start_with_options(authorizer, disk_stores, ControllerConfig::default()).await
+    }
+
+    /// Starts an in-memory environment with a custom [`ControllerConfig`].
+    pub async fn start_with_config(config: ControllerConfig) -> Self {
+        Self::start_with_options(Arc::new(AllowAll), false, config).await
+    }
+
+    async fn start_with_options(
+        authorizer: Arc<dyn Authorizer>,
+        disk_stores: bool,
+        config: ControllerConfig,
+    ) -> Self {
         let bus = TestBus::start();
         let wlan = FakeWlan::new();
         let l3 = FakeL3::new();
@@ -162,7 +175,7 @@ impl TestEnv {
         };
 
         let catalog = Catalog::open(stores).await.expect("catalog open");
-        let controller = Controller::start(ControllerConfig::default(), ports, catalog.clone())
+        let controller = Controller::start(config, ports, catalog.clone())
             .await
             .expect("controller start");
         let server_conn = bus.connect().await;

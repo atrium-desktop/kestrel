@@ -201,13 +201,19 @@ the next start. The e2e suite proves this against the real networkd.
 
 `com.hihusky.Kestrel` is an ObjectManager tree of devices (with optional
 `P2P` and `Hotspot` sub-interfaces), profiles, imported certificates,
-persistent P2P groups, and sessions. Every mutating method is authorized by
-polkit. Interactive input (secrets, peer authorization, PIN display) goes
-only to the single registered agent, which is dropped when its owner leaves
-the bus. Errors have stable names. `kestrel-api` defaults to its lightweight
-`client` feature for Rust compositors and CLI consumers; the `server` feature
-builds the D-Bus object server for `kestrel-daemon`. See
-[docs/dbus-api.md](docs/dbus-api.md) and [docs/adr/](docs/adr/README.md).
+persistent P2P groups, and sessions. `Manager` exposes read-only `DefaultDevice`
+and `ConfiguredDefaultDevice` hints so desktop shells and casting services can
+track the active or administrator-preferred radio while mutating calls remain
+explicitly addressed to `Device` objects
+([ADR-0012](docs/adr/0012-northbound-default-device-selection.md)). Every
+mutating method is authorized by polkit. Interactive input (secrets, peer
+authorization, PIN display) goes only to the single registered agent, which is
+dropped when its owner leaves the bus. Errors have stable names. `kestrel-api`
+defaults to its lightweight `client` feature (including reusable
+`default_device`, `resolve_device`, and `select_device` helpers) for Rust
+compositors and CLI consumers; the `server` feature builds the D-Bus object
+server for `kestrel-daemon`. See [docs/dbus-api.md](docs/dbus-api.md) and
+[docs/adr/](docs/adr/README.md).
 
 ## System integration
 

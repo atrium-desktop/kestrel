@@ -4,7 +4,7 @@ Kestrel orchestrates Wi-Fi Direct (P2P) end to end: peer discovery, WPS provisio
 
 > **Backend requirement:** Wi-Fi Direct requires the **`wpa_supplicant`** backend on a P2P-capable adapter (`p2p` in `Device.Capabilities`). `iwd` does not provide P2P. A P2P session and a SoftAP hotspot cannot run concurrently on the same device (`Busy`).
 >
-> When only one P2P-capable device exists, `kestrel` selects it automatically; otherwise pass `-d <iface>` (or export `KESTREL_DEVICE`).
+> When only one P2P-capable device exists, `kestrel` selects it automatically; otherwise pass `-d <iface>`, export `KESTREL_DEVICE`, or configure `[wireless].default_device` in `/etc/kestrel/kestrel.toml`.
 
 ---
 

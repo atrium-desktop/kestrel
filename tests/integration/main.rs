@@ -176,6 +176,47 @@ async fn multi_device_requires_explicit_device_flag() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn configured_default_device_resolves_multi_radio_cli() {
+    let config = ControllerConfig {
+        default_device: Some(InterfaceName::new("wlan1").expect("iface")),
+        ..ControllerConfig::default()
+    };
+    let mut env = TestEnv::start_with_config(config).await;
+    env.wlan.add_device("wlan1");
+    let bus = env.bus.address().to_owned();
+
+    wait_until(
+        "configured default device registered",
+        Duration::from_secs(5),
+        || async {
+            cli_json(&bus, &["status"], None)
+                .await
+                .ok()
+                .and_then(|v| v["default_device"].as_str().map(str::to_owned))
+                .as_deref()
+                == Some("wlan1")
+        },
+    )
+    .await;
+
+    let overview = cli_json(&bus, &["status"], None).await.expect("status");
+    assert_eq!(overview["default_device"], "wlan1");
+    assert_eq!(overview["configured_default_device"], "wlan1");
+
+    // Omitting `-d` automatically targets the configured default device (`wlan1`).
+    cli_json(&bus, &["wifi", "scan", "--cached"], None)
+        .await
+        .expect("default device scan");
+
+    // Explicit `-d wlan0` still overrides the configured default device.
+    cli_json(&bus, &["wifi", "scan", "--cached", "-d", "wlan0"], None)
+        .await
+        .expect("explicit override scan");
+
+    env.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn disk_persistence_survives_runtime_restart() {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -92,6 +92,11 @@ async fn overview_value(client: &Client) -> CliResult<Value> {
     let wireless = manager.wireless_enabled().await?;
     let hardware = manager.wireless_hardware_enabled().await?;
     let online = manager.online_state().await?;
+    let default_path = manager.default_device().await?;
+    let default_device = kestrel_api::device_from_path(default_path.as_str())
+        .map(kestrel_model::InterfaceName::into_string);
+    let configured = manager.configured_default_device().await?;
+    let configured_default_device = (!configured.is_empty()).then_some(configured);
     let mut devices = Vec::new();
     for device in client.devices().await? {
         devices.push(device_json(client, &device).await?);
@@ -100,6 +105,8 @@ async fn overview_value(client: &Client) -> CliResult<Value> {
         "wireless_enabled": wireless,
         "wireless_hardware_enabled": hardware,
         "online_state": online,
+        "default_device": default_device,
+        "configured_default_device": configured_default_device,
         "devices": devices,
     }))
 }
@@ -116,7 +123,18 @@ fn print_status_overview(value: &Value) {
         ""
     };
     let online = value["online_state"].as_str().unwrap_or("offline");
-    println!("radio: {sw}{hw_note}  online: {online}");
+    let default_note = match (
+        value["default_device"].as_str(),
+        value["configured_default_device"].as_str(),
+    ) {
+        (Some(def), Some(cfg)) if def != cfg => {
+            format!("  default: {def} (configured: {cfg} unavailable)")
+        }
+        (Some(def), _) => format!("  default: {def}"),
+        (None, Some(cfg)) => format!("  default: - (configured: {cfg} unavailable)"),
+        (None, None) => String::new(),
+    };
+    println!("radio: {sw}{hw_note}  online: {online}{default_note}");
     let mut rows = Vec::new();
     for device in value["devices"].as_array().into_iter().flatten() {
         let state = device["state"].as_str().unwrap_or("");

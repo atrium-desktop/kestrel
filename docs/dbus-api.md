@@ -47,6 +47,8 @@ API version 1. Breaking changes bump the version and bus name.
 | `WirelessEnabled` | property `b` | software toggle (persisted across daemon restarts) |
 | `WirelessHardwareEnabled` | property `b` | `false` when hardware rfkill blocks wireless |
 | `OnlineState` | property `s` | `offline`, `partial`, `online`, or `unknown` |
+| `DefaultDevice` | property `o` | resolved default wireless device object path (`/` when no wireless device is present); prefers `[wireless].default_device` when present, else the highest-activity device (connected + online state > connecting/reconnecting > active hotspot/P2P > station-capable > interface name order) |
+| `ConfiguredDefaultDevice` | property `s` | administrator-configured `[wireless].default_device` interface name, or empty string when unset |
 | `SetWirelessEnabled(enabled)` | `b → ()` | `toggle-wireless` |
 | `AddProfile(settings, secret)` | `a{sv} a{ss} → o` | `modify-profiles`; `secret` maps `passphrase`, `private_key`, and `private_key_password`; an empty bundle means none (the agent is asked on first use) |
 | `ImportCertificate(name, pem)` | `s s → o` | `modify-profiles`; imports a public X.509 PEM certificate or CA bundle and returns its object path |

@@ -17,6 +17,7 @@ Kestrel separates read-only administrator settings (`/etc/kestrel/kestrel.toml`)
 | :--- | :--- | :--- | :--- |
 | `backend` | `"auto"` | `"auto"`, `"wpa-supplicant"`, `"iwd"` | L2 wireless backend. `"auto"` checks if `fi.w1.wpa_supplicant1` is on the bus, then `net.connman.iwd`, and defaults to waiting for `wpa_supplicant` if neither is running. |
 | `enabled` | `true` | `true`, `false` | Initial software `WirelessEnabled` state when `/var/lib/kestrel/state.toml` does not yet exist. |
+| `default_device` | *(unset)* | Valid Linux interface name (`1..=15` bytes, no `/`, `:`, glob metacharacters, whitespace, or control bytes) | Optional preferred wireless interface on multi-radio hosts. Exported as `Manager.ConfiguredDefaultDevice`, preferred for `Manager.DefaultDevice` whenever present (falling back automatically if unplugged), and used by CLI / `kestrel-api` `resolve_device()` to disambiguate multi-radio hosts when it satisfies the command's required capability. |
 
 ### `[l3]`
 

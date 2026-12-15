@@ -15,3 +15,4 @@ Each record captures one architectural decision, its context, and its consequenc
 | [0009](0009-non-blocking-dbus-signal-monitors-and-wire-faithful-adapters.md) | Non-blocking D-Bus signal monitors and wire-faithful adapters | Accepted |
 | [0010](0010-cli-grammar-and-interaction-contract.md) | CLI grammar, device resolution, and interaction contract | Accepted |
 | [0011](0011-daemon-supervision-liveness-watchdog-and-bounded-monitors.md) | Production daemon supervision, liveness watchdog, and bounded signal drains | Accepted |
+| [0012](0012-northbound-default-device-selection.md) | Northbound default device selection and multi-radio hinting | Accepted |

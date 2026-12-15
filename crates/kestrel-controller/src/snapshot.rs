@@ -6,11 +6,21 @@ use std::net::IpAddr;
 
 use kestrel_machines::station::StationSnapshot;
 use kestrel_model::{
-    Bss, FailureReason, HotspotSecurity, InterfaceName, Ipv4Net, MacAddress, P2pPeer, P2pRole,
-    ProfileId, ProfileSecurity, SessionId, Ssid,
+    Bss, FailureReason, HotspotSecurity, InterfaceName, Ipv4Net, MacAddress, OnlineState, P2pPeer,
+    P2pRole, ProfileId, ProfileSecurity, SessionId, Ssid,
 };
 use kestrel_ports::l3::{DhcpLease, L3Status};
 use kestrel_ports::wlan::Capabilities;
+
+/// Atomic controller-level radio snapshot consumed by `Manager`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadioSnapshot {
+    pub wireless_enabled: bool,
+    pub wireless_hardware_enabled: bool,
+    pub online_state: OnlineState,
+    pub default_device: Option<InterfaceName>,
+    pub configured_default_device: Option<InterfaceName>,
+}
 
 /// One visible BSS paired with its highest-priority matching saved profile.
 #[derive(Debug, Clone, PartialEq, Eq)]

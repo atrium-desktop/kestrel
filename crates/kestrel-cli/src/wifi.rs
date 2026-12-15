@@ -132,7 +132,8 @@ pub(crate) async fn run(
             all,
             cached,
         } => {
-            let (_, proxy) = resolve_device(client, device.device.as_deref(), None).await?;
+            let (_, proxy) =
+                resolve_device(client, device.device.as_deref(), Some("station")).await?;
             let results = if cached {
                 proxy.get_scan_results().await?
             } else {
@@ -163,7 +164,7 @@ async fn wifi_disconnect(
     timeout: u64,
     json: bool,
 ) -> CliResult<()> {
-    let (iface, proxy) = resolve_device(client, device, None).await?;
+    let (iface, proxy) = resolve_device(client, device, Some("station")).await?;
     let mut state_changes = proxy.receive_state_changed().await;
     proxy.disconnect().await?;
     if !no_wait {
@@ -204,7 +205,7 @@ async fn wifi_autoconnect(
     state: Option<OnOff>,
     json: bool,
 ) -> CliResult<()> {
-    let (iface, proxy) = resolve_device(client, device, None).await?;
+    let (iface, proxy) = resolve_device(client, device, Some("station")).await?;
     if let Some(target) = state {
         let enabled = target.as_bool();
         proxy.set_autoconnect(enabled).await?;
@@ -248,7 +249,8 @@ async fn wifi_connect(
     args: ConnectArgs,
     json: bool,
 ) -> CliResult<()> {
-    let (iface, device) = resolve_device(client, args.device.device.as_deref(), None).await?;
+    let (iface, device) =
+        resolve_device(client, args.device.device.as_deref(), Some("station")).await?;
     let mut matches = matching_profiles(client, &args.target).await?;
 
     match matches.len() {

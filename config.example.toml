@@ -10,6 +10,7 @@
 [wireless]
 backend = "auto"            # auto | wpa-supplicant | iwd
 enabled = true
+# default_device = "wlan0"  # optional preferred wireless interface on multi-radio hosts
 
 [l3]
 backend = "networkd"        # networkd | none (L2 only)
