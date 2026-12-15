@@ -1,11 +1,24 @@
 # Roadmap
 
-Last updated: 2026-11-23
+Last updated: 2026-12-15
 
 A milestone is done when its code, tests (unit, property, adapter, API, e2e
 where applicable), and docs are complete. Anything that needs real radios is
 marked **needs hardware** until [the hardware gate](docs/hardware-validation.md)
 has been run with evidence kept.
+
+## v0.0.5: Northbound default device selection and multi-radio hinting (done)
+
+- Optional `[wireless].default_device` setting in `/etc/kestrel/kestrel.toml`
+  with strict `InterfaceName` validation and graceful hotplug fallback.
+- Read-only `Manager.DefaultDevice` (`o`) and `Manager.ConfiguredDefaultDevice`
+  (`s`) D-Bus properties backed by an atomic `RadioSnapshot`, emitting
+  `PropertiesChanged` across hotplug, station, hotspot, and P2P transitions
+  ([ADR-0012](docs/adr/0012-northbound-default-device-selection.md)).
+- Reusable snapshot-backed `Client::default_device()`, `resolve_device()`, and
+  `select_device()` helpers in `kestrel-api`, integrated into `kestrel` CLI
+  with `station` capability filtering and default-device reporting in
+  `kestrel status`.
 
 ## v0.0.4: CLI contract overhaul and production daemon supervision (done)
 
