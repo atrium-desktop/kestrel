@@ -7,6 +7,15 @@ where applicable), and docs are complete. Anything that needs real radios is
 marked **needs hardware** until [the hardware gate](docs/hardware-validation.md)
 has been run with evidence kept.
 
+## v0.0.6: Task-oriented CLI surface and connection history removal (done)
+
+- Top-level task commands (`scan`, `connect`, `disconnect`, `forget`, `on`,
+  `off`, `network`, `hotspot`) replace the old nested `wifi`/`p2p`/`agent`
+  grammar; P2P, certificates, and agent registration remain on D-Bus.
+- Build-time shell completion generation for `bash`, `zsh`, and `fish`,
+  installed by `make install`.
+- Removed the bounded connection history model, store, and D-Bus surface.
+
 ## v0.0.5: Northbound default device selection and multi-radio hinting (done)
 
 - Optional `[wireless].default_device` setting in `/etc/kestrel/kestrel.toml`
