@@ -7,6 +7,20 @@ where applicable), and docs are complete. Anything that needs real radios is
 marked **needs hardware** until [the hardware gate](docs/hardware-validation.md)
 has been run with evidence kept.
 
+## v0.0.7: Pre-production hardening, hostname P2P default, and architecture consolidation (done)
+
+- Default `[p2p].device_name` to the host's system hostname (UTF-8 truncated to
+  ≤32 bytes, fallback `"Kestrel"`) when unset.
+- Read `wpa_supplicant` P2P `Peer` properties individually instead of
+  `Properties.GetAll(Peer)` to avoid upstream `libdbus` aborts during concurrent
+  group bring-up.
+- Enforce hotspot mutual exclusion on `P2pFind`, guard closed catalog event
+  streams in `RadioCoordinator`, and log storage/cleanup failures cleanly.
+- Consolidate domain/adapter boundaries (move backend-specific formatting out of
+  `kestrel-model`, drop unused pull-query port methods, unify `FormedP2pGroup`
+  and `HotspotConfig::validate_secret`, deduplicate store and E2E helpers) and
+  synchronize documentation.
+
 ## v0.0.6: Task-oriented CLI surface and connection history removal (done)
 
 - Top-level task commands (`scan`, `connect`, `disconnect`, `forget`, `on`,
