@@ -14,7 +14,7 @@ use kestrel_catalog::{Catalog, CatalogStores};
 use kestrel_controller::{Controller, ControllerConfig, ControllerPorts};
 use kestrel_model::{Bss, InterfaceName, MacAddress, P2pRole, ProfileId, Security, Ssid};
 use kestrel_ports::p2p::P2pEvent;
-use kestrel_store::{CertDirectory, HistoryFile, P2pGroupDirectory, ProfileDirectory, StateFile};
+use kestrel_store::{CertDirectory, P2pGroupDirectory, ProfileDirectory, StateFile};
 use kestrel_testkit::{FakeL3, FakeWlan, MemorySecrets};
 use kestrel_tests::{DenyAction, TestBus, TestEnv, run_kestrel, wait_until};
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
@@ -67,73 +67,58 @@ async fn cli_and_dbus_station_lifecycle_with_disk_stores() {
     assert!(text_status.contains("wlan0"));
 
     // Implicit single-device resolution: no `-d wlan0` required.
-    let scan = cli_json(&bus, &["wifi", "scan"], None)
-        .await
-        .expect("wifi scan");
+    let scan = cli_json(&bus, &["scan"], None).await.expect("scan");
     assert_eq!(scan[0]["ssid"], "home");
     assert_eq!(scan[0]["known"], false);
 
     let joined = cli_json(
         &bus,
-        &["wifi", "connect", "home", "--secret-stdin", "-t", "10"],
+        &["connect", "home", "--secret-stdin", "-t", "10"],
         Some("super-secret\n"),
     )
     .await
-    .expect("wifi connect");
+    .expect("connect");
     assert_eq!(joined["state"], "connected");
     assert_eq!(joined["ssid"], "home");
 
-    // Human single-device status prints a friendly profile label, not a raw D-Bus path.
+    // Human single-device status prints a friendly network label, not a raw D-Bus path.
     let detail_text = cli_text(&bus, &["status", "wlan0"], None)
         .await
         .expect("status wlan0");
-    assert!(detail_text.contains("Profile: home ("), "{detail_text}");
+    assert!(detail_text.contains("Network: home ("), "{detail_text}");
     assert!(
         !detail_text.contains("/com/hihusky/Kestrel/"),
         "D-Bus path leaked in human output: {detail_text}"
     );
 
-    let profiles = cli_json(&bus, &["profile", "list"], None)
+    let profiles = cli_json(&bus, &["network", "list"], None)
         .await
-        .expect("profile list");
+        .expect("network list");
     assert_eq!(profiles.as_array().expect("array").len(), 1);
     assert_eq!(profiles[0]["ssid"], "home");
 
-    wait_until("history recorded", Duration::from_secs(5), || async {
-        cli_json(&bus, &["wifi", "history", "-n", "5"], None)
-            .await
-            .ok()
-            .and_then(|v| {
-                v.as_array().map(|arr| {
-                    arr.iter()
-                        .any(|e| e["ssid"] == "home" && e["outcome"] == "connected")
-                })
-            })
-            .unwrap_or(false)
-    })
-    .await;
-
-    // `wifi disconnect` waits until idle by default.
-    cli_json(&bus, &["wifi", "disconnect"], None)
+    // `disconnect` waits until idle by default and disables autoconnect.
+    cli_json(&bus, &["disconnect"], None)
         .await
         .expect("disconnect");
     let dev_status = cli_json(&bus, &["status", "wlan0"], None)
         .await
         .expect("status wlan0");
     assert_eq!(dev_status["state"], "idle");
+    assert_eq!(dev_status["autoconnect_enabled"], false);
 
-    // Autoconnect query works without mutating state.
-    let auto = cli_json(&bus, &["wifi", "autoconnect"], None)
+    // `connect` without a target resumes autoconnect.
+    let resumed = cli_json(&bus, &["connect"], None)
         .await
-        .expect("autoconnect query");
-    assert_eq!(auto["held"], true);
+        .expect("connect resume");
+    assert_eq!(resumed["autoconnect"], true);
 
-    cli_json(&bus, &["profile", "delete", "home", "-y"], None)
+    cli_json(&bus, &["forget", "home", "-y"], None)
         .await
-        .expect("profile delete");
-    let profiles_after = cli_json(&bus, &["profile", "list"], None)
+        .expect("forget");
+    let profiles_after = cli_json(&bus, &["network", "list"], None)
         .await
-        .expect("profile list after delete");
+        .expect("network list after forget");
     assert_eq!(profiles_after.as_array().expect("array").len(), 0);
 
     env.shutdown().await;
@@ -159,7 +144,7 @@ async fn multi_device_requires_explicit_device_flag() {
     .await;
 
     // Omitting `-d` when two devices exist must fail clearly instead of guessing.
-    let err = cli_json(&bus, &["wifi", "scan", "--cached"], None)
+    let err = cli_json(&bus, &["scan", "--cached"], None)
         .await
         .unwrap_err();
     assert!(
@@ -168,7 +153,7 @@ async fn multi_device_requires_explicit_device_flag() {
     );
 
     // Explicit `-d wlan1` succeeds cleanly.
-    cli_json(&bus, &["wifi", "scan", "--cached", "-d", "wlan1"], None)
+    cli_json(&bus, &["scan", "--cached", "-d", "wlan1"], None)
         .await
         .expect("explicit device scan");
 
@@ -201,15 +186,14 @@ async fn configured_default_device_resolves_multi_radio_cli() {
 
     let overview = cli_json(&bus, &["status"], None).await.expect("status");
     assert_eq!(overview["default_device"], "wlan1");
-    assert_eq!(overview["configured_default_device"], "wlan1");
 
     // Omitting `-d` automatically targets the configured default device (`wlan1`).
-    cli_json(&bus, &["wifi", "scan", "--cached"], None)
+    cli_json(&bus, &["scan", "--cached"], None)
         .await
         .expect("default device scan");
 
     // Explicit `-d wlan0` still overrides the configured default device.
-    cli_json(&bus, &["wifi", "scan", "--cached", "-d", "wlan0"], None)
+    cli_json(&bus, &["scan", "--cached", "-d", "wlan0"], None)
         .await
         .expect("explicit override scan");
 
@@ -235,7 +219,6 @@ async fn disk_persistence_survives_runtime_restart() {
             security: Security::Wpa2Psk,
         }]);
         let profiles = ProfileDirectory::new(dir.path().join("profiles"));
-        let history = HistoryFile::new(dir.path().join("history.jsonl"));
         let state = StateFile::new(dir.path().join("state.toml"));
 
         let catalog = Catalog::open(CatalogStores {
@@ -243,7 +226,6 @@ async fn disk_persistence_survives_runtime_restart() {
             secrets: Arc::new(MemorySecrets::default()),
             certs: Arc::new(CertDirectory::new(dir.path().join("certs"))),
             p2p_groups: Arc::new(P2pGroupDirectory::new(dir.path().join("p2p-groups"))),
-            history: Arc::new(history),
         })
         .await
         .expect("catalog 1");
@@ -269,26 +251,25 @@ async fn disk_persistence_survives_runtime_restart() {
 
         cli_json(
             bus.address(),
-            &["wifi", "connect", "office", "--secret-stdin", "-t", "10"],
+            &["connect", "office", "--secret-stdin", "-t", "10"],
             Some("office-pass\n"),
         )
         .await
         .expect("connect");
-        cli_json(bus.address(), &["radio", "off"], None)
+        cli_json(bus.address(), &["off"], None)
             .await
-            .expect("radio off");
+            .expect("wireless off");
 
         server.stop().await;
         controller.shutdown().await;
     }
 
-    // Second run on the same directory: profile, history, and wireless_enabled=false persist.
+    // Second run on the same directory: profile and wireless_enabled=false persist.
     {
         let wlan = FakeWlan::new();
         let l3 = FakeL3::new();
         wlan.add_device("wlan0");
         let profiles = ProfileDirectory::new(dir.path().join("profiles"));
-        let history = HistoryFile::new(dir.path().join("history.jsonl"));
         let state = StateFile::new(dir.path().join("state.toml"));
 
         let catalog = Catalog::open(CatalogStores {
@@ -296,7 +277,6 @@ async fn disk_persistence_survives_runtime_restart() {
             secrets: Arc::new(MemorySecrets::default()),
             certs: Arc::new(CertDirectory::new(dir.path().join("certs"))),
             p2p_groups: Arc::new(P2pGroupDirectory::new(dir.path().join("p2p-groups"))),
-            history: Arc::new(history),
         })
         .await
         .expect("catalog 2");
@@ -320,32 +300,16 @@ async fn disk_persistence_survives_runtime_restart() {
         .await
         .expect("server 2");
 
-        let radio = cli_json(bus.address(), &["radio"], None)
-            .await
-            .expect("radio query");
-        assert_eq!(radio["wireless_enabled"], false);
-
         let status = cli_json(bus.address(), &["status"], None)
             .await
             .expect("status");
         assert_eq!(status["wireless_enabled"], false);
         assert_eq!(status["devices"][0]["state"], "disabled");
 
-        let profiles = cli_json(bus.address(), &["profile", "list"], None)
+        let profiles = cli_json(bus.address(), &["network", "list"], None)
             .await
-            .expect("profiles");
+            .expect("networks");
         assert_eq!(profiles[0]["ssid"], "office");
-
-        let history = cli_json(bus.address(), &["wifi", "history", "-n", "5"], None)
-            .await
-            .expect("history");
-        assert!(
-            history
-                .as_array()
-                .expect("array")
-                .iter()
-                .any(|e| e["ssid"] == "office" && e["outcome"] == "connected")
-        );
 
         server.stop().await;
         controller.shutdown().await;
@@ -366,7 +330,7 @@ async fn authorizer_enforces_permissions_across_dbus_and_cli() {
     // Profile modification is denied with AccessDenied.
     let err = cli_json(
         &bus,
-        &["profile", "add", "restricted", "--security", "open"],
+        &["network", "add", "restricted", "--security", "open"],
         None,
     )
     .await
@@ -380,19 +344,14 @@ async fn authorizer_enforces_permissions_across_dbus_and_cli() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cli_p2p_session_connect_show_and_close() {
+async fn dbus_p2p_session_connect_show_and_close() {
     let mut env = TestEnv::start_memory().await;
-    let bus = env.bus.address().to_owned();
 
-    let created = cli_json(
-        &bus,
-        &["p2p", "connect", "02:00:00:00:aa:11", "--no-wait"],
-        None,
-    )
-    .await
-    .expect("p2p connect --no-wait");
-    let session_id = created["id"].as_str().expect("session id").to_owned();
-    let session_path = created["path"].as_str().expect("session path").to_owned();
+    let p2p = env.client.p2p("wlan0").await.expect("p2p proxy");
+    let session_path = p2p
+        .connect("02:00:00:00:aa:11", "pbc", "", 7, false)
+        .await
+        .expect("p2p connect");
 
     let group_if = InterfaceName::new("p2p-wlan0-0").expect("iface");
     let wlan_iface = InterfaceName::new("wlan0").expect("iface");
@@ -403,36 +362,23 @@ async fn cli_p2p_session_connect_show_and_close() {
     });
 
     wait_until("session ready", Duration::from_secs(5), || async {
-        cli_json(&bus, &["p2p", "session", "list"], None)
-            .await
-            .ok()
-            .and_then(|v| {
-                v.as_array().map(|arr| {
-                    arr.iter()
-                        .any(|s| s["path"] == session_path && s["state"] == "ready")
-                })
-            })
-            .unwrap_or(false)
+        match env.client.session(session_path.clone()).await {
+            Ok(s) => s.state().await.is_ok_and(|st| st == "ready"),
+            Err(_) => false,
+        }
     })
     .await;
 
-    let shown = cli_json(&bus, &["p2p", "session", "show", &session_id], None)
+    let session = env
+        .client
+        .session(session_path.clone())
         .await
-        .expect("p2p session show");
-    assert_eq!(shown["id"], session_id);
-    assert_eq!(shown["device"], "wlan0");
-    assert_eq!(shown["state"], "ready");
-
-    cli_json(&bus, &["p2p", "session", "close", &session_id], None)
-        .await
-        .expect("p2p session close");
+        .expect("session proxy");
+    assert_eq!(session.state().await.expect("state"), "ready");
+    session.close().await.expect("close session");
 
     wait_until("session closed", Duration::from_secs(5), || async {
-        cli_json(&bus, &["p2p", "session", "list"], None)
-            .await
-            .ok()
-            .and_then(|v| v.as_array().map(Vec::is_empty))
-            .unwrap_or(false)
+        env.client.sessions().await.is_ok_and(|s| s.is_empty())
     })
     .await;
 
@@ -578,19 +524,19 @@ async fn cli_hotspot_lifecycle_and_certificate_store() {
     );
 
     // Status of an idle hotspot is readable before anything starts.
-    let idle = cli_json(&bus, &["hotspot", "status", "-d", "wlan0"], None)
+    let idle = cli_json(&bus, &["hotspot", "-d", "wlan0"], None)
         .await
         .expect("hotspot status");
     assert_eq!(idle["state"], "stopped");
 
-    // `hotspot start` waits until active by default and returns full status.
+    // `hotspot on` waits until active by default and returns full status.
     let active = cli_json(
         &bus,
-        &["hotspot", "start", "lab-ap", "--secret-stdin"],
+        &["hotspot", "on", "lab-ap", "--secret-stdin"],
         Some("hotspot-pass\n"),
     )
     .await
-    .expect("hotspot start");
+    .expect("hotspot on");
     assert_eq!(active["state"], "active");
     assert_eq!(active["ssid"], "lab-ap");
     assert_eq!(active["security"], "wpa-personal");
@@ -599,16 +545,16 @@ async fn cli_hotspot_lifecycle_and_certificate_store() {
         "the hotspot serves a subnet: {active:?}"
     );
 
-    // `hotspot stop` waits until stopped by default.
-    cli_json(&bus, &["hotspot", "stop"], None)
+    // `hotspot off` waits until stopped by default.
+    cli_json(&bus, &["hotspot", "off"], None)
         .await
-        .expect("hotspot stop");
-    let stopped = cli_json(&bus, &["hotspot", "status", "-d", "wlan0"], None)
+        .expect("hotspot off");
+    let stopped = cli_json(&bus, &["hotspot", "-d", "wlan0"], None)
         .await
         .expect("hotspot status");
     assert_eq!(stopped["state"], "stopped");
 
-    // Certificates: import via `cert` alias with derived name, list, reference, and delete.
+    // Enterprise network auto-imports a local PEM file passed to `--ca-cert`.
     let dir = tempfile::tempdir().expect("tempdir");
     let pem = dir.path().join("Lab CA.pem");
     std::fs::write(
@@ -616,28 +562,11 @@ async fn cli_hotspot_lifecycle_and_certificate_store() {
         "-----BEGIN CERTIFICATE-----\nMAowAwIBAQMDAAEC\n-----END CERTIFICATE-----\n",
     )
     .expect("write pem");
-    let added = cli_json(&bus, &["cert", "add", pem.to_str().expect("utf8")], None)
-        .await
-        .expect("cert add");
-    let cert_id = added["id"].as_str().expect("id").to_owned();
-    assert_eq!(added["name"], "Lab CA");
 
-    let listed = cli_json(&bus, &["certificate", "list"], None)
-        .await
-        .expect("certificate list");
-    assert_eq!(listed[0]["name"], "Lab CA");
-    assert!(
-        listed[0]["fingerprint_sha256"]
-            .as_str()
-            .is_some_and(|f| f.split(':').count() == 32)
-    );
-
-    // An enterprise profile can reference the imported CA by name; the CLI
-    // resolves it to the certificate id before calling the API.
     let created = cli_json(
         &bus,
         &[
-            "profile",
+            "network",
             "add",
             "corp",
             "--security",
@@ -649,7 +578,7 @@ async fn cli_hotspot_lifecycle_and_certificate_store() {
             "--phase2",
             "mschapv2",
             "--ca-cert",
-            "Lab CA",
+            pem.to_str().expect("utf8"),
             "--domain-suffix-match",
             "corp.example",
             "--secret-stdin",
@@ -659,58 +588,112 @@ async fn cli_hotspot_lifecycle_and_certificate_store() {
         Some("eap-password\n"),
     )
     .await
-    .expect("enterprise profile add");
+    .expect("enterprise network add");
     let profile_id = created["id"].as_str().expect("id").to_owned();
-    let shown = cli_json(&bus, &["profile", "show", &profile_id], None)
+    let shown = cli_json(&bus, &["network", "show", &profile_id], None)
         .await
-        .expect("profile show");
+        .expect("network show");
     assert_eq!(shown["security"], "wpa-enterprise");
     assert_eq!(shown["enterprise.eap"], "peap");
-    assert_eq!(shown["enterprise.ca_cert"], cert_id);
+    let cert_id = shown["enterprise.ca_cert"]
+        .as_str()
+        .expect("auto-imported cert id")
+        .to_owned();
+    assert_ne!(cert_id, "");
     assert_eq!(shown["enterprise.domain_suffix_match"], "corp.example");
     assert_eq!(shown["has_secret"], true);
 
-    // Deleting the certificate is refused while the profile references it.
-    let err = cli_json(&bus, &["certificate", "delete", &cert_id, "-y"], None)
+    // Verify certificate store invariants over D-Bus:
+    // 1. Passing the same PEM file to a second network deduplicates by SHA-256 fingerprint.
+    let created2 = cli_json(
+        &bus,
+        &[
+            "network",
+            "add",
+            "corp-guest",
+            "--security",
+            "wpa-enterprise",
+            "--eap",
+            "peap",
+            "--identity",
+            "bob@corp.example",
+            "--phase2",
+            "mschapv2",
+            "--ca-cert",
+            pem.to_str().expect("utf8"),
+            "--secret-stdin",
+        ],
+        Some("eap-password-2\n"),
+    )
+    .await
+    .expect("second enterprise network add");
+    let profile_id2 = created2["id"].as_str().expect("id2").to_owned();
+    let shown2 = cli_json(&bus, &["network", "show", &profile_id2], None)
         .await
-        .unwrap_err();
-    assert!(err.contains("Busy") || err.contains("busy"), "{err}");
-    cli_json(&bus, &["profile", "delete", &profile_id, "-y"], None)
-        .await
-        .expect("profile delete");
+        .expect("network show 2");
+    assert_eq!(shown2["enterprise.ca_cert"], cert_id);
+    let certs = env.client.certificates().await.expect("certificates");
+    assert_eq!(certs.len(), 1, "identical PEM must be deduplicated");
+    assert_eq!(certs[0].id().await.expect("cert id"), cert_id);
+    assert_eq!(certs[0].name().await.expect("cert name"), "Lab CA");
 
-    cli_json(&bus, &["certificate", "delete", &cert_id, "-y"], None)
+    // 2. A failed `network add` rolls back any freshly imported certificate instead of leaking it.
+    let pem2 = dir.path().join("Orphan CA.pem");
+    std::fs::write(
+        &pem2,
+        "-----BEGIN CERTIFICATE-----\nMAowAwIBAQMDAAED\n-----END CERTIFICATE-----\n",
+    )
+    .expect("write pem2");
+    let _failed = cli_json(
+        &bus,
+        &[
+            "network",
+            "add",
+            "broken-corp",
+            "--security",
+            "wpa-enterprise",
+            "--eap",
+            "peap",
+            "--ca-cert",
+            pem2.to_str().expect("utf8"),
+            "--secret-stdin",
+        ],
+        Some("pw\n"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        env.client.certificates().await.expect("certs").len(),
+        1,
+        "failed network add must roll back freshly imported certificate"
+    );
+
+    // 3. Deleting a certificate is refused while any saved network references it.
+    let err = certs[0].delete().await.unwrap_err().to_string();
+    assert!(err.contains("Busy") || err.contains("busy"), "{err}");
+
+    cli_json(&bus, &["forget", &profile_id, "-y"], None)
         .await
-        .expect("certificate delete");
-    let empty = cli_json(&bus, &["certificate", "list"], None)
+        .expect("forget enterprise network 1");
+    cli_json(&bus, &["forget", &profile_id2, "-y"], None)
         .await
-        .expect("certificate list after delete");
-    assert_eq!(empty.as_array().expect("array").len(), 0);
+        .expect("forget enterprise network 2");
+    certs[0].delete().await.expect("delete unreferenced cert");
+    assert!(env.client.certificates().await.expect("certs").is_empty());
 
     env.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
-async fn p2p_persistent_groups_via_the_cli() {
+async fn p2p_persistent_groups_via_dbus() {
     let mut env = TestEnv::start_memory().await;
-    let bus = env.bus.address().to_owned();
+    let p2p = env.client.p2p("wlan0").await.expect("p2p proxy");
 
-    cli_json(
-        &bus,
-        &[
-            "p2p",
-            "connect",
-            "02:00:00:00:aa:55",
-            "--go-intent",
-            "15",
-            "--persistent",
-            "--no-wait",
-        ],
-        None,
-    )
-    .await
-    .expect("p2p connect");
+    let first_session = p2p
+        .connect("02:00:00:00:aa:55", "pbc", "", 15, true)
+        .await
+        .expect("p2p connect");
     env.wlan.emit_p2p(&P2pEvent::PersistentGroupFormed {
         device: InterfaceName::new("wlan0").expect("iface"),
         role: P2pRole::GroupOwner,
@@ -720,21 +703,13 @@ async fn p2p_persistent_groups_via_the_cli() {
     });
 
     wait_until("group saved", Duration::from_secs(5), || async {
-        cli_json(&bus, &["p2p", "group", "list"], None)
-            .await
-            .is_ok_and(|v| !v.as_array().expect("array").is_empty())
+        env.client.p2p_groups().await.is_ok_and(|g| !g.is_empty())
     })
     .await;
-    let groups = cli_json(&bus, &["p2p", "group", "list"], None)
-        .await
-        .expect("group list");
-    let group_id = groups[0]["id"].as_str().expect("id").to_owned();
-    assert_eq!(groups[0]["ssid"], "DIRECT-lab");
-
-    let shown = cli_json(&bus, &["p2p", "group", "show", &group_id], None)
-        .await
-        .expect("group show");
-    assert_eq!(shown["role"], "group-owner");
+    let groups = env.client.p2p_groups().await.expect("p2p groups");
+    let group_path = groups[0].inner().path().to_owned();
+    assert_eq!(groups[0].ssid().await.expect("ssid"), "DIRECT-lab");
+    assert_eq!(groups[0].role().await.expect("role"), "group-owner");
 
     let sessions_before = env
         .wlan
@@ -743,47 +718,22 @@ async fn p2p_persistent_groups_via_the_cli() {
         .filter(|c| matches!(c, kestrel_testkit::WlanCall::P2pConnectPersistent { .. }))
         .count();
     // The connect above still holds the device; only one session at a time.
-    for session in cli_json(&bus, &["p2p", "session", "list"], None)
+    env.client
+        .session(first_session)
         .await
-        .expect("sessions")
-        .as_array()
-        .expect("array")
-        .clone()
-    {
-        cli_json(
-            &bus,
-            &[
-                "p2p",
-                "session",
-                "close",
-                session["id"].as_str().expect("id"),
-            ],
-            None,
-        )
+        .expect("session")
+        .close()
         .await
-        .expect("p2p session close");
-    }
+        .expect("close first session");
     wait_until("first session closed", Duration::from_secs(5), || async {
-        cli_json(&bus, &["p2p", "session", "list"], None)
-            .await
-            .is_ok_and(|v| v.as_array().is_some_and(Vec::is_empty))
+        env.client.sessions().await.is_ok_and(|s| s.is_empty())
     })
     .await;
 
-    cli_json(
-        &bus,
-        &[
-            "p2p",
-            "reconnect",
-            &group_id,
-            "--peer",
-            "02:00:00:00:aa:56",
-            "--no-wait",
-        ],
-        None,
-    )
-    .await
-    .expect("p2p reconnect");
+    let second_session = p2p
+        .connect_persistent(&group_path, "02:00:00:00:aa:56", 0)
+        .await
+        .expect("p2p reconnect");
     let sessions_after = env
         .wlan
         .calls()
@@ -792,40 +742,26 @@ async fn p2p_persistent_groups_via_the_cli() {
         .count();
     assert_eq!(sessions_after, sessions_before + 1, "WPS is skipped");
 
-    for session in cli_json(&bus, &["p2p", "session", "list"], None)
+    env.client
+        .session(second_session)
         .await
-        .expect("sessions")
-        .as_array()
-        .expect("array")
-        .clone()
-    {
-        cli_json(
-            &bus,
-            &[
-                "p2p",
-                "session",
-                "close",
-                session["id"].as_str().expect("id"),
-            ],
-            None,
-        )
+        .expect("session 2")
+        .close()
         .await
-        .expect("p2p session close");
-    }
+        .expect("close second session");
     wait_until("sessions closed", Duration::from_secs(5), || async {
-        cli_json(&bus, &["p2p", "session", "list"], None)
-            .await
-            .is_ok_and(|v| v.as_array().is_some_and(Vec::is_empty))
+        env.client.sessions().await.is_ok_and(|s| s.is_empty())
     })
     .await;
 
-    cli_json(&bus, &["p2p", "group", "delete", &group_id, "-y"], None)
-        .await
-        .expect("group delete");
-    let empty = cli_json(&bus, &["p2p", "group", "list"], None)
-        .await
-        .expect("group list after delete");
-    assert_eq!(empty.as_array().expect("array").len(), 0);
+    groups[0].delete().await.expect("group delete");
+    assert!(
+        env.client
+            .p2p_groups()
+            .await
+            .expect("groups after delete")
+            .is_empty()
+    );
 
     env.shutdown().await;
 }

@@ -129,22 +129,22 @@ When a host has a single wireless adapter, `kestrel` selects it automatically. O
 Scan for nearby networks:
 
 ```sh
-kestrel wifi scan
+kestrel scan
 ```
 
-Connect to a network by SSID. Kestrel scans to infer the security mode, prompts for the passphrase without echoing it, seals the secret with `systemd-creds`, saves a profile, associates over L2, hands L3 configuration to `systemd-networkd`, and waits until an IP address is configured:
+Connect to a network by SSID. Kestrel scans to infer the security mode, prompts for the passphrase without echoing it, seals the secret with `systemd-creds`, saves the network, associates over L2, hands L3 configuration to `systemd-networkd`, and waits until an IP address is configured:
 
 ```sh
-kestrel wifi connect "MyNetwork"
+kestrel connect "MyNetwork"
 ```
 
-> Polkit authorizes active local seat sessions to connect, modify, and delete wireless profiles without a root password prompt. Remote SSH and inactive sessions require administrator authentication (`auth_admin_keep`); `kestrel` checks authorization before prompting for a Wi-Fi passphrase and automatically spawns `pkttyagent --fallback` on terminals when needed.
+> Polkit authorizes active local seat sessions to connect, modify, and delete wireless networks without a root password prompt. Remote SSH and inactive sessions require administrator authentication (`auth_admin_keep`); `kestrel` checks authorization before prompting for a Wi-Fi passphrase and automatically spawns `pkttyagent --fallback` on terminals when needed.
 
-Confirm your link status, IP address, DNS, and recent connection history:
+Confirm your link status, IP address, DNS, and recent daemon logs:
 
 ```sh
 kestrel status wlp0s20f3
-kestrel wifi history
+journalctl -u kestrel -n 20 --no-pager
 resolvectl status wlp0s20f3
 ```
 

@@ -19,22 +19,14 @@ At the same time, mutating D-Bus operations must remain explicitly scoped to con
 
 1. **Optional administrator preference in `/etc/kestrel/kestrel.toml`:**
    - `[wireless]` gains an optional `default_device` setting validated as a `kestrel_model::InterfaceName`. Omitting it preserves zero-configuration defaults.
-2. **Read-only northbound properties on `com.hihusky.Kestrel.Manager` (non-breaking API v1 addition):**
-   - `DefaultDevice` (`o`): deterministic object path of the current default wireless device (`/` when no wireless device is present), recomputed and emitted via `PropertiesChanged` on device hotplug, station/hotspot state transitions, and P2P session lifecycle changes:
-     1. `[wireless].default_device`, when present;
-     2. Connected station device (preferring higher L3 `OnlineState`: `online > partial > unknown > offline`);
-     3. Station device currently `reconnecting`, `configuring-l3`, or `associating`;
-     4. Device with an active/starting hotspot or active P2P session;
-     5. Station-capable device;
-     6. Lexicographically smallest interface name as a deterministic tie-breaker.
-   - `ConfiguredDefaultDevice` (`s`): the configured `[wireless].default_device` interface name, or empty string when unset. Keeping this separate from `DefaultDevice` allows graceful fallback when a configured adapter is unplugged while letting strict callers distinguish explicit configuration from automatic ranking.
+2. **Read-only northbound property on `com.hihusky.Kestrel.Manager`:**
+   - `DefaultDevice` (`s`): the configured `[wireless].default_device` interface name, or empty string when unset. Keeping the daemon property strictly to administrator configuration avoids embedding UI ranking heuristics in the system daemon while allowing strict callers to distinguish explicit configuration from client-side ranking.
 3. **Reusable client API in `kestrel-api::client::Client`:**
-   - `Client::default_device()`: returns the daemon's `Manager.DefaultDevice` proxy when present.
-   - `Client::resolve_device(explicit, required_capability)`: ambiguity-safe resolution for CLI and scripted callers—uses `explicit` (`-d`/`KESTREL_DEVICE`), then the unique capable device, then `Manager.ConfiguredDefaultDevice` if present and capable, and otherwise returns `DeviceResolutionError::Ambiguous` without guessing.
-   - `Client::select_device(required_capability)`: best-effort selection for desktop shells and non-interactive consumers—prefers `Manager.DefaultDevice` when capable, else ranks capable devices by activity and interface name.
+   - `Client::resolve_device(explicit, required_capability)`: ambiguity-safe resolution for CLI and scripted callers—uses `explicit` (`-d`/`KESTREL_DEVICE`), then the unique capable device, then `Manager.DefaultDevice` if present and capable, and otherwise returns `DeviceResolutionError::Ambiguous` without guessing.
+   - `Client::select_device(required_capability)`: best-effort selection for desktop shells and non-interactive consumers—prefers `Manager.DefaultDevice` when present and capable, else ranks capable devices by activity (connected + online state > associating/configuring/reconnecting > active hotspot/P2P > waiting > station-capable) and interface name.
 4. **CLI integration:**
    - `kestrel-cli` delegates device resolution to `Client::resolve_device`, preserving ADR-0010's ambiguity error when no default is configured while honoring `[wireless].default_device` on multi-radio hosts.
-   - `kestrel status` displays the resolved `default_device` (and notes when a configured default is currently unavailable) in both human and `--json` output.
+   - `kestrel status` displays the configured `default_device` (and notes when a configured default is currently unavailable) in both human and `--json` output.
 
 ## Consequences
 

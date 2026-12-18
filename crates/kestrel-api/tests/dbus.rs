@@ -16,14 +16,10 @@ use kestrel_api::client::{Client, DeviceResolutionError};
 use kestrel_api::{Action, AllowAll, ApiError, Authorizer, ProfileSettings, SecretBundle, Server};
 use kestrel_catalog::{Catalog, CatalogStores};
 use kestrel_controller::{Controller, ControllerConfig, ControllerPorts};
-use kestrel_model::{
-    Bss, ConnectionEvent, ConnectionOutcome, InterfaceName, MacAddress, P2pRole, Security, Ssid,
-};
+use kestrel_model::{Bss, InterfaceName, MacAddress, P2pRole, Security, Ssid};
 use kestrel_ports::p2p::P2pEvent;
-use kestrel_ports::store::HistoryStore;
 use kestrel_testkit::{
-    FakeL3, FakeWlan, MemoryCerts, MemoryHistory, MemoryP2pGroups, MemoryProfiles, MemorySecrets,
-    MemoryState,
+    FakeL3, FakeWlan, MemoryCerts, MemoryP2pGroups, MemoryProfiles, MemorySecrets, MemoryState,
 };
 use zbus::{OwnedVariant, Variant};
 
@@ -68,7 +64,6 @@ struct Env {
     bus: TestBus,
     wlan: FakeWlan,
     l3: FakeL3,
-    history: MemoryHistory,
     catalog: Catalog,
     controller: Option<Controller>,
     server: Option<Server>,
@@ -85,7 +80,6 @@ impl Env {
         let wlan = FakeWlan::new();
         let l3 = FakeL3::new();
         l3.set_dns(vec!["1.1.1.1".parse().unwrap()]);
-        let history = MemoryHistory::default();
         wlan.add_device("wlan0");
         wlan.set_visible(vec![Bss {
             ssid: Ssid::new("home").unwrap(),
@@ -99,7 +93,6 @@ impl Env {
             secrets: Arc::new(MemorySecrets::default()),
             certs: Arc::new(MemoryCerts::default()),
             p2p_groups: Arc::new(MemoryP2pGroups::default()),
-            history: Arc::new(history.clone()),
         })
         .await
         .unwrap();
@@ -127,7 +120,6 @@ impl Env {
             bus,
             wlan,
             l3,
-            history,
             catalog,
             controller: Some(controller),
             server: Some(server),
@@ -257,7 +249,7 @@ async fn profile_lifecycle_and_station_connection() {
 
     device.disconnect().await.unwrap();
     eventually("idle", || async { device.state().await.unwrap() == "idle" }).await;
-    assert!(device.autoconnect_held().await.unwrap());
+    assert!(!device.autoconnect_enabled().await.unwrap());
     device.connect(&path.as_ref()).await.unwrap();
     eventually("reconnected", || async {
         device.state().await.unwrap() == "connected"
@@ -404,35 +396,6 @@ async fn p2p_set_wfd_subelements_updates_and_clears_advertisement() {
     env.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn connection_history_is_readable_through_the_manager() {
-    let env = Env::start(Arc::new(AllowAll)).await;
-    env.history
-        .record(&ConnectionEvent {
-            at: 1_700_000_000,
-            device: "wlan0".into(),
-            ssid: "home".into(),
-            profile: None,
-            outcome: ConnectionOutcome::Connected,
-            detail: None,
-        })
-        .await
-        .unwrap();
-    let history = env
-        .client
-        .manager()
-        .await
-        .unwrap()
-        .history(10)
-        .await
-        .unwrap();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].0, 1_700_000_000);
-    assert_eq!(history[0].2, "home");
-    assert_eq!(history[0].4, "connected");
-    env.stop().await;
-}
-
 // ---------------------------------------------------------------------------
 // Agent
 // ---------------------------------------------------------------------------
@@ -569,6 +532,77 @@ async fn agent_supplies_secrets_and_is_dropped_with_its_owner() {
         again.register_agent(&agent_path).await.is_ok()
     })
     .await;
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacement_agent_is_not_cleared_by_previous_owner_disconnect() {
+    let env = Env::start(Arc::new(AllowAll)).await;
+    let agent_path = zbus::ObjectPath::try_from("/test/agent").unwrap();
+
+    // First agent registers and then disconnects abruptly.
+    let agent_connection = env.bus.connect().await;
+    let agent_client = Client::new(agent_connection.clone()).await.unwrap();
+    agent_client
+        .manager()
+        .await
+        .unwrap()
+        .register_agent(&agent_path)
+        .await
+        .unwrap();
+    drop(agent_client);
+    drop(agent_connection);
+
+    // Second agent registers as soon as the slot frees and must remain active
+    // in RadioCoordinator to serve subsequent secret requests.
+    let state_b = Arc::new(Mutex::new(AgentState::default()));
+    env.client
+        .connection()
+        .object_server()
+        .at(
+            "/test/agent",
+            TestAgent {
+                state: state_b.clone(),
+                secret: Some("office secret".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let manager = env.client.manager().await.unwrap();
+    eventually("agent slot freed", || async {
+        manager.register_agent(&agent_path).await.is_ok()
+    })
+    .await;
+
+    env.wlan.set_visible(vec![Bss {
+        ssid: Ssid::new("office").unwrap(),
+        bssid: MacAddress::from_octets([2, 0, 0, 0, 0, 2]),
+        frequency: 2437,
+        signal: -42,
+        security: Security::Wpa2Psk,
+    }]);
+    env.wlan
+        .set_password(&Ssid::new("office").unwrap(), "office secret");
+    let office_path = manager
+        .add_profile(
+            settings(&[
+                ("ssid", Variant::from("office")),
+                ("security", Variant::from("wpa-personal")),
+            ]),
+            secrets(""),
+        )
+        .await
+        .unwrap();
+    let device = env.client.device("wlan0").await.unwrap();
+    device.connect(&office_path).await.unwrap();
+    eventually("connected with replacement agent's secret", || async {
+        device.state().await.unwrap() == "connected" && device.ssid().await.unwrap() == "office"
+    })
+    .await;
+    assert_eq!(
+        state_b.lock().unwrap().secret_requests,
+        [("office".to_owned(), "secrets-required".to_owned())]
+    );
     env.stop().await;
 }
 
@@ -746,7 +780,7 @@ async fn every_mutation_is_authorized() {
     }
     // Read-only calls still succeed.
     assert!(manager.wireless_enabled().await.unwrap());
-    assert_eq!(manager.history(0).await.unwrap().len(), 0);
+    assert_eq!(manager.default_device().await.unwrap(), "");
     env.stop().await;
 }
 
@@ -1227,16 +1261,12 @@ async fn server_wait_fault_reports_bus_name_loss() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_device_tracks_activity_and_capabilities() {
+async fn client_select_device_tracks_activity_and_capabilities() {
     use kestrel_ports::wlan::Capabilities;
 
     let env = Env::start(Arc::new(AllowAll)).await;
     let manager = env.client.manager().await.unwrap();
-    assert_eq!(
-        manager.default_device().await.unwrap().as_str(),
-        "/com/hihusky/Kestrel/Device/wlan0"
-    );
-    assert_eq!(manager.configured_default_device().await.unwrap(), "");
+    assert_eq!(manager.default_device().await.unwrap(), "");
 
     let (resolved, _) = env.client.resolve_device(None, None).await.unwrap();
     assert_eq!(resolved, "wlan0");
@@ -1280,15 +1310,15 @@ async fn default_device_tracks_activity_and_capabilities() {
         .connect(&profile_path.as_ref())
         .await
         .unwrap();
-    eventually(
-        "Manager.DefaultDevice updates to connected wlp3s0",
-        || async {
-            manager
-                .default_device()
-                .await
-                .is_ok_and(|p| p.as_str() == "/com/hihusky/Kestrel/Device/wlp3s0")
-        },
-    )
+    eventually("wlp3s0 connected", || async {
+        env.client
+            .device("wlp3s0")
+            .await
+            .unwrap()
+            .state()
+            .await
+            .is_ok_and(|s| s == "connected")
+    })
     .await;
     let (selected_any, _) = env.client.select_device(None).await.unwrap().unwrap();
     assert_eq!(selected_any, "wlp3s0");
@@ -1310,54 +1340,33 @@ async fn configured_default_device_disambiguates_client_resolution() {
     };
     let env = Env::start_with_config(Arc::new(AllowAll), config).await;
     let manager = env.client.manager().await.unwrap();
-    assert_eq!(manager.configured_default_device().await.unwrap(), "wlp3s0");
-    assert_eq!(
-        manager.default_device().await.unwrap().as_str(),
-        "/com/hihusky/Kestrel/Device/wlan0"
-    );
+    assert_eq!(manager.default_device().await.unwrap(), "wlp3s0");
+
+    // While `wlp3s0` is absent, single-device selection still falls back to `wlan0`.
+    let (selected, _) = env.client.select_device(None).await.unwrap().unwrap();
+    assert_eq!(selected, "wlan0");
 
     env.wlan.add_device("wlp3s0");
-    eventually("DefaultDevice promotes configured wlp3s0", || async {
-        manager
-            .default_device()
-            .await
-            .is_ok_and(|p| p.as_str() == "/com/hihusky/Kestrel/Device/wlp3s0")
+    eventually("wlp3s0 exported", || async {
+        env.client.devices().await.unwrap().len() == 2
     })
     .await;
     let (resolved, _) = env.client.resolve_device(None, None).await.unwrap();
     assert_eq!(resolved, "wlp3s0");
-    let (default, _) = env.client.default_device().await.unwrap().unwrap();
-    assert_eq!(default, "wlp3s0");
+    let (selected, _) = env.client.select_device(None).await.unwrap().unwrap();
+    assert_eq!(selected, "wlp3s0");
     env.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_device_emits_properties_changed_and_handles_zero_devices() {
-    use futures_util::StreamExt;
-
+async fn client_device_selection_handles_zero_devices() {
     let env = Env::start(Arc::new(AllowAll)).await;
-    let manager = env.client.manager().await.unwrap();
-    let mut stream = manager.receive_default_device_changed().await;
-    // Consume initial cached value if emitted.
-    let _ = tokio::time::timeout(Duration::from_millis(100), stream.next()).await;
-
-    // Remove the only adapter: DefaultDevice emits `/` and all client helpers handle 0 devices.
     env.wlan
         .remove_device(&InterfaceName::new("wlan0").unwrap());
-    let changed = tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(prop) = stream.next().await {
-            if let Ok(path) = prop.get().await
-                && path.as_str() == "/"
-            {
-                return Some(path);
-            }
-        }
-        None
+    eventually("zero devices exported", || async {
+        env.client.devices().await.unwrap().is_empty()
     })
-    .await
-    .expect("PropertiesChanged timeout for empty default_device");
-    assert!(changed.is_some(), "expected DefaultDevice signal to '/'");
-    assert!(env.client.default_device().await.unwrap().is_none());
+    .await;
     assert!(env.client.select_device(None).await.unwrap().is_none());
     let err = env.client.resolve_device(None, None).await.unwrap_err();
     assert!(matches!(
@@ -1365,21 +1374,13 @@ async fn default_device_emits_properties_changed_and_handles_zero_devices() {
         DeviceResolutionError::NoDevices { capability: None }
     ));
 
-    // Re-add a differently named adapter: DefaultDevice emits its new object path.
     env.wlan.add_device("wlp3s0");
-    let promoted = tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(prop) = stream.next().await {
-            if let Ok(path) = prop.get().await
-                && path.as_str() == "/com/hihusky/Kestrel/Device/wlp3s0"
-            {
-                return Some(path);
-            }
-        }
-        None
+    eventually("wlp3s0 exported", || async {
+        env.client.devices().await.unwrap().len() == 1
     })
-    .await
-    .expect("PropertiesChanged timeout for added wlp3s0");
-    assert!(promoted.is_some());
+    .await;
+    let (selected, _) = env.client.select_device(None).await.unwrap().unwrap();
+    assert_eq!(selected, "wlp3s0");
     env.stop().await;
 }
 

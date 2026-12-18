@@ -58,38 +58,6 @@ impl TomlDirectory {
             .map_err(|e| io_error(&e))
     }
 
-    pub(crate) async fn load_one<T, F>(
-        &self,
-        stem: String,
-        expected_stem: F,
-    ) -> PortResult<Option<T>>
-    where
-        T: DeserializeOwned + Send + 'static,
-        F: Fn(&T) -> Result<String, String> + Send + 'static,
-    {
-        let path = self.file_for(&stem);
-        let kind = self.kind;
-        tokio::task::spawn_blocking(move || match read_regular_string(&path, MAX_TOML_BYTES) {
-            Ok(text) => {
-                let item = parse_text::<T>(&text)
-                    .and_then(|item| {
-                        let expected = expected_stem(&item)?;
-                        if stem != expected {
-                            return Err(format!("file name does not match the {kind} id"));
-                        }
-                        Ok(item)
-                    })
-                    .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
-                Ok(Some(item))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        })
-        .await
-        .map_err(|e| join_error(&e))?
-        .map_err(|e| io_error(&e))
-    }
-
     pub(crate) async fn save<T: Serialize + Send + Sync + 'static>(
         &self,
         stem: String,

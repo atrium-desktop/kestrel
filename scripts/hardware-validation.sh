@@ -84,7 +84,6 @@ profiles = "$STATE/profiles"
 secrets = "$STATE/secrets"
 certs = "$STATE/certs"
 p2p_groups = "$STATE/p2p-groups"
-history = "$STATE/history.jsonl"
 state = "$STATE/state.toml"
 EOF
 
@@ -103,13 +102,13 @@ grep -q ' ready' "$ARTIFACTS/kestrel-daemon.log" || {
 }
 CTL="sudo $BIN/kestrel"
 
-echo "== profile"
+echo "== network"
 case "$SECURITY" in
     open|owe)
-        $CTL profile add "$SSID" --security "$SECURITY"
+        $CTL network add "$SSID" --security "$SECURITY"
         ;;
     *)
-        printf '%s\n' "$KESTREL_HW_PSK" | $CTL profile add "$SSID" --security "$SECURITY" --secret-stdin
+        printf '%s\n' "$KESTREL_HW_PSK" | $CTL network add "$SSID" --security "$SECURITY" --secret-stdin
         ;;
 esac
 
@@ -123,13 +122,13 @@ networkctl status "$IFACE" --no-pager | tee "$ARTIFACTS/networkctl-connected.txt
 $CTL --json status "$IFACE" | grep -q '"state": "connected"' || { echo "FAIL: not connected" | tee "$ARTIFACTS/result.txt"; exit 1; }
 
 echo "== disconnect releases L3 and L2"
-$CTL wifi disconnect -d "$IFACE"
+$CTL disconnect -d "$IFACE"
 sleep 3
 networkctl status "$IFACE" --no-pager | tee "$ARTIFACTS/networkctl-released.txt"
 ls /run/systemd/network/10-kestrel-"$IFACE".network 2>/dev/null && { echo "FAIL: unit not removed" | tee "$ARTIFACTS/result.txt"; exit 1; }
 
 echo "== reconnect, then a graceful stop must leave nothing"
-$CTL wifi connect "$SSID" -d "$IFACE"
+$CTL connect "$SSID" -d "$IFACE"
 for _ in $(seq 60); do $CTL --json status "$IFACE" | grep -q '"state": "connected"' && break; sleep 1; done
 $CTL --json status "$IFACE" | grep -q '"state": "connected"' || { echo "FAIL: reconnect timed out" | tee "$ARTIFACTS/result.txt"; exit 1; }
 sudo kill -TERM "$DAEMON_PID"; wait "$DAEMON_PID" || true; DAEMON_PID=

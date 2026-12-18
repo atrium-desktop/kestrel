@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
 //! Station lifecycle driver: executes [`StationCommand`]s against `WlanProvider`,
-//! `L3Provider`, `Catalog`, and `Agent`, and records connection history.
+//! `L3Provider`, `Catalog`, and `Agent`, and logs connection outcomes.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,8 +11,8 @@ use kestrel_machines::station::{
     StationCommand, StationCommandKind, StationSnapshot, StationState,
 };
 use kestrel_model::{
-    ConnectionEvent, ConnectionOutcome, FailureReason, InterfaceName, L3Config, MacAddress,
-    ProfileId, ProfileSecrets, SecretKey, WifiProfile,
+    FailureReason, InterfaceName, L3Config, MacAddress, ProfileId, ProfileSecrets, SecretKey,
+    WifiProfile,
 };
 use kestrel_ports::PortError;
 use kestrel_ports::agent::{Agent, SecretRequest};
@@ -310,60 +310,53 @@ pub(crate) fn spawn_secret_prompt(
 }
 
 #[derive(Debug)]
-pub(crate) enum HistoryJob {
-    MarkConnected {
-        id: ProfileId,
-        at: u64,
-        event: ConnectionEvent,
-    },
-    Record(ConnectionEvent),
+pub(crate) struct MarkConnectedJob {
+    pub(crate) id: ProfileId,
+    pub(crate) at: u64,
 }
 
-pub(crate) async fn execute_history_job(catalog: Catalog, job: HistoryJob) {
-    match job {
-        HistoryJob::MarkConnected { id, at, event } => {
-            if let Err(error) = catalog.mark_profile_connected(id, at).await {
-                tracing::warn!(profile = %id, %error, "cannot record connection time");
-            }
-            catalog.record_history(&event).await;
-        }
-        HistoryJob::Record(event) => {
-            catalog.record_history(&event).await;
-        }
+pub(crate) async fn execute_mark_connected(catalog: Catalog, job: MarkConnectedJob) {
+    if let Err(error) = catalog.mark_profile_connected(job.id, job.at).await {
+        tracing::warn!(profile = %job.id, %error, "cannot record connection time");
     }
 }
 
-pub(crate) fn plan_connected(
-    catalog: &Catalog,
-    device: &InterfaceName,
-    id: ProfileId,
-    at: u64,
-) -> Option<HistoryJob> {
-    let profile = catalog.profile(id).ok()?;
-    let event = ConnectionEvent {
-        at,
-        device: device.to_string(),
-        ssid: profile.ssid.to_string(),
-        profile: Some(id),
-        outcome: ConnectionOutcome::Connected,
-        detail: None,
-    };
-    Some(HistoryJob::MarkConnected { id, at, event })
+pub(crate) fn log_connected(catalog: &Catalog, device: &InterfaceName, id: ProfileId) {
+    if let Ok(profile) = catalog.profile(id) {
+        tracing::info!(
+            %device,
+            ssid = %profile.ssid,
+            profile = %id,
+            outcome = "connected",
+            "station connected"
+        );
+    }
 }
 
-pub(crate) fn plan_transition(
+pub(crate) fn log_transition(
     catalog: &Catalog,
     device: &InterfaceName,
     before: &StationSnapshot,
     after: &StationSnapshot,
-    at: u64,
-) -> Option<HistoryJob> {
-    let id = after.state.profile().or(before.state.profile())?;
-    let profile = catalog.profile(id).ok()?;
-    let (outcome, detail) = if let Some(failure) = &after.last_failure
+) {
+    let Some(id) = after.state.profile().or(before.state.profile()) else {
+        return;
+    };
+    let Ok(profile) = catalog.profile(id) else {
+        return;
+    };
+    if let Some(failure) = &after.last_failure
         && before.last_failure.as_ref() != Some(failure)
     {
-        (ConnectionOutcome::Failed, Some(failure.code().to_owned()))
+        tracing::warn!(
+            %device,
+            ssid = %profile.ssid,
+            profile = %id,
+            outcome = "failed",
+            failure = failure.code(),
+            detail = %failure,
+            "station connection failed"
+        );
     } else if matches!(before.state, StationState::Connected { .. })
         && !matches!(after.state, StationState::Connected { .. })
         && matches!(
@@ -371,16 +364,12 @@ pub(crate) fn plan_transition(
             StationState::Idle | StationState::Disabled | StationState::Waiting { .. }
         )
     {
-        (ConnectionOutcome::Disconnected, None)
-    } else {
-        return None;
-    };
-    Some(HistoryJob::Record(ConnectionEvent {
-        at,
-        device: device.to_string(),
-        ssid: profile.ssid.to_string(),
-        profile: Some(id),
-        outcome,
-        detail,
-    }))
+        tracing::info!(
+            %device,
+            ssid = %profile.ssid,
+            profile = %id,
+            outcome = "disconnected",
+            "station disconnected"
+        );
+    }
 }

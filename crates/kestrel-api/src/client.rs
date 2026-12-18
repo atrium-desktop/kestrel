@@ -31,9 +31,7 @@ pub trait Manager {
     #[zbus(property)]
     fn online_state(&self) -> zbus::Result<String>;
     #[zbus(property)]
-    fn default_device(&self) -> zbus::Result<OwnedObjectPath>;
-    #[zbus(property)]
-    fn configured_default_device(&self) -> zbus::Result<String>;
+    fn default_device(&self) -> zbus::Result<String>;
     fn set_wireless_enabled(&self, enabled: bool) -> zbus::Result<()>;
     fn add_profile(
         &self,
@@ -41,11 +39,6 @@ pub trait Manager {
         secrets: SecretBundle,
     ) -> zbus::Result<OwnedObjectPath>;
     fn import_certificate(&self, name: &str, pem: &str) -> zbus::Result<OwnedObjectPath>;
-    /// `(unix_seconds, device, ssid, profile_id, outcome, detail)`
-    fn history(
-        &self,
-        limit: u32,
-    ) -> zbus::Result<Vec<(u64, String, String, String, String, String)>>;
     fn register_agent(&self, path: &zbus::ObjectPath<'_>) -> zbus::Result<()>;
     fn unregister_agent(&self, path: &zbus::ObjectPath<'_>) -> zbus::Result<()>;
 }
@@ -91,8 +84,6 @@ pub trait Device {
     fn last_failure(&self) -> zbus::Result<String>;
     #[zbus(property)]
     fn last_failure_detail(&self) -> zbus::Result<String>;
-    #[zbus(property)]
-    fn autoconnect_held(&self) -> zbus::Result<bool>;
     #[zbus(property)]
     fn autoconnect_enabled(&self) -> zbus::Result<bool>;
     #[zbus(property)]
@@ -352,7 +343,6 @@ fn device_state_rank(
 
 #[derive(Debug)]
 struct ManagedDevice {
-    path: String,
     interface: String,
     capabilities: Vec<String>,
     state: String,
@@ -410,10 +400,8 @@ fn extract_managed_devices(objects: &Objects) -> Vec<ManagedDevice> {
                     "starting" | "configuring-l3" | "active"
                 )
             });
-        let path_str = path.as_str().to_owned();
-        let has_active_session = active_session_devices.contains(&path_str);
+        let has_active_session = active_session_devices.contains(path.as_str());
         devices.push(ManagedDevice {
-            path: path_str,
             interface,
             capabilities: variant_strings(dev, "Capabilities"),
             state: variant_string(dev, "State"),
@@ -533,28 +521,13 @@ impl Client {
             .await
     }
 
-    /// Returns the daemon's current default wireless device (`Manager.DefaultDevice`),
-    /// or `None` when no wireless devices are present.
-    pub async fn default_device(&self) -> zbus::Result<Option<(String, DeviceProxy<'static>)>> {
-        let path = self.manager_uncached().await?.default_device().await?;
-        if path.as_str() == "/" {
-            return Ok(None);
-        }
-        let Some(iface) = crate::device_from_path(path.as_str()) else {
-            return Ok(None);
-        };
-        let name = iface.into_string();
-        let proxy = self.device(&name).await?;
-        Ok(Some((name, proxy)))
-    }
-
     /// Resolves a wireless device unambiguously for CLI or scripted callers.
     ///
     /// Precedence:
     /// 1. `explicit` interface name, when supplied.
     /// 2. The unique device advertising `required_capability` (or any device when `None`).
     /// 3. On multi-radio hosts, the administrator-configured `[wireless].default_device`
-    ///    (`Manager.ConfiguredDefaultDevice`) when it is present and satisfies `required_capability`.
+    ///    (`Manager.DefaultDevice`) when it is present and satisfies `required_capability`.
     /// 4. Otherwise returns [`DeviceResolutionError::Ambiguous`] without guessing.
     pub async fn resolve_device(
         &self,
@@ -583,11 +556,7 @@ impl Client {
                 capability: required_capability.map(str::to_owned),
             }),
             _ => {
-                let configured = self
-                    .manager_uncached()
-                    .await?
-                    .configured_default_device()
-                    .await?;
+                let configured = self.manager_uncached().await?.default_device().await?;
                 if !configured.is_empty() && candidates.iter().any(|name| name == &configured) {
                     let proxy = self.device(&configured).await?;
                     return Ok((configured, proxy));
@@ -603,22 +572,21 @@ impl Client {
     /// Best-effort automatic device selection for desktop shells and non-interactive
     /// consumers that always want a preferred capable radio when at least one exists.
     ///
-    /// Prefers `Manager.DefaultDevice` when it satisfies `required_capability`, and
-    /// otherwise picks the highest-activity capable device (matching the daemon's
-    /// station, hotspot, and P2P activity ranking and breaking ties lexicographically
-    /// by interface name).
+    /// Prefers the administrator-configured `Manager.DefaultDevice` when present and
+    /// capable, and otherwise picks the highest-activity capable device (breaking ties
+    /// lexicographically by interface name).
     pub async fn select_device(
         &self,
         required_capability: Option<&str>,
     ) -> zbus::Result<Option<(String, DeviceProxy<'static>)>> {
-        let default_path = self.manager_uncached().await?.default_device().await?;
+        let configured = self.manager_uncached().await?.default_device().await?;
         let objects = self.objects().await?;
         let devices = extract_managed_devices(&objects);
 
-        if default_path.as_str() != "/"
-            && let Some(preferred) = devices.iter().find(|dev| {
-                dev.path == default_path.as_str() && dev.has_capability(required_capability)
-            })
+        if !configured.is_empty()
+            && let Some(preferred) = devices
+                .iter()
+                .find(|dev| dev.interface == configured && dev.has_capability(required_capability))
         {
             let proxy = self.device(&preferred.interface).await?;
             return Ok(Some((preferred.interface.clone(), proxy)));

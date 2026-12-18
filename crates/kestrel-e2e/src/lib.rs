@@ -345,7 +345,6 @@ profiles = "{dir}/profiles"
 secrets = "{dir}/secrets"
 certs = "{dir}/certs"
 p2p_groups = "{dir}/p2p-groups"
-history = "{dir}/history.jsonl"
 state = "{dir}/state.toml"
 secret_backend = "systemd-creds-user"
 

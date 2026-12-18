@@ -10,7 +10,7 @@ Running `kestrel-daemon` as a long-lived system service on headless hosts, lapto
 1. **Silent livelock risk without active watchdog probing.** `kestrel.service` used `Type=notify` and `Restart=on-failure`, but had no `WatchdogSec=`. If the `RadioCoordinator` event loop or the daemon's D-Bus connection wedged, `systemd` had no signal to detect the hang and restart the service.
 2. **Zombie daemon on bus/name/sync loss.** `kestrel-daemon` waited solely on `SIGTERM` and `SIGINT`. If the system D-Bus broker restarted, `com.hihusky.Kestrel` name ownership was lost, or the internal D-Bus object synchronization task exited, the daemon remained alive as an inert process instead of failing fast so `Restart=on-failure` could recover it.
 3. **Unbounded memory growth and silent stream termination in signal monitors.** ADR-0009 decoupled `zbus::MessageStream` polling from async RPC work using unbounded `tokio::sync::mpsc` channels. While non-blocking, an unbounded queue has no memory cap under a runaway signal storm. Additionally, loops written with `while let Some(Ok(message)) = stream.next().await` silently terminated on a single malformed stream error.
-4. **Leaked suppression counters and CLI/adapter state races.** `kestrel-wlan-wpa::add_persistent_group` decremented `suppress_persistent_added` manually rather than via RAII, risking permanent suppression on error or cancellation, and `interface_removed` left stale `known_groups` entries behind. In `kestrel-cli`, `wait_session` queried a freshly unexported P2P session object without falling back to cached failure properties, and `wifi connect` could spawn a second `pkttyagent` when both `connect` and `modify-profiles` required interactive polkit authentication.
+4. **Leaked suppression counters and CLI/adapter state races.** `kestrel-wlan-wpa::add_persistent_group` decremented `suppress_persistent_added` manually rather than via RAII, risking permanent suppression on error or cancellation, and `interface_removed` left stale `known_groups` entries behind. In `kestrel-cli`, `connect` could spawn a second `pkttyagent` when both `connect` and `modify-profiles` required interactive polkit authentication.
 
 ## Decision
 
@@ -31,7 +31,7 @@ Establish four binding production-supervision invariants across `kestrel-daemon`
    - No signal drain may exit on a single `Err` item; malformed stream errors are logged and skipped.
 4. **RAII state guards and CLI safety.**
    - `kestrel-wlan-wpa` protects `suppress_persistent_added` with an RAII drop guard and cleans `known_groups` on `InterfaceRemoved`.
-   - `kestrel-cli` shares a single `PolkitGuard` per command invocation (preventing duplicate `pkttyagent` processes during `wifi connect`), zeroizes imported private key material, and falls back to cached session properties in `wait_session` if a failed P2P session object is unexported before an uncached read completes.
+   - `kestrel-cli` shares a single `PolkitGuard` per command invocation (preventing duplicate `pkttyagent` processes during `connect`) and zeroizes imported private key material.
 
 ## Consequences
 

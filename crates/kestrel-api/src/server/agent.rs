@@ -131,88 +131,128 @@ impl Agent for DbusAgent {
     }
 }
 
+#[derive(Debug, Default)]
+struct SlotState {
+    owner: Option<(String, OwnedObjectPath)>,
+    generation: u64,
+}
+
 /// The registered agent, if any, and its bus owner and object path.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentSlot {
-    owner: Arc<Mutex<Option<(String, OwnedObjectPath)>>>,
+    state: Arc<Mutex<SlotState>>,
+    /// Serializes `RadioControl::set_agent` calls against generation checks so
+    /// a delayed disconnect cleanup can never overwrite a newer registration.
+    sync: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AgentSlot {
     /// Installs or replaces the caller's agent, returning the caller's
-    /// previous path if it was re-registering.
+    /// previous path (if re-registering) and the new slot generation.
     pub(crate) fn install(
         &self,
         sender: &str,
         path: &OwnedObjectPath,
-    ) -> Result<Option<OwnedObjectPath>, ApiError> {
+    ) -> Result<(Option<OwnedObjectPath>, u64), ApiError> {
         let mut guard = self
-            .owner
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match guard.as_ref() {
+        let previous = match guard.owner.as_ref() {
             Some((existing, _)) if existing != sender => {
-                Err(ApiError::Busy("another agent is registered".into()))
+                return Err(ApiError::Busy("another agent is registered".into()));
             }
-            Some((_, prev_path)) => {
-                let previous = Some(prev_path.clone());
-                *guard = Some((sender.to_owned(), path.clone()));
-                Ok(previous)
-            }
-            None => {
-                *guard = Some((sender.to_owned(), path.clone()));
-                Ok(None)
-            }
-        }
+            Some((_, prev_path)) => Some(prev_path.clone()),
+            None => None,
+        };
+        guard.owner = Some((sender.to_owned(), path.clone()));
+        guard.generation = guard.generation.wrapping_add(1);
+        Ok((previous, guard.generation))
     }
 
     pub(crate) fn rollback(&self, sender: &str, previous: Option<OwnedObjectPath>) {
         let mut guard = self
-            .owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.as_ref().is_some_and(|(owner, _)| owner == sender) {
-            *guard = previous.map(|path| (sender.to_owned(), path));
-        }
-    }
-
-    pub(crate) fn remove_if_owner(&self, sender: &str) -> bool {
-        let mut guard = self
-            .owner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.as_ref().is_some_and(|(owner, _)| owner == sender) {
-            *guard = None;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn remove_if_owner_and_path(&self, sender: &str, path: &OwnedObjectPath) -> bool {
-        let mut guard = self
-            .owner
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard
+            .owner
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == sender)
+        {
+            guard.owner = previous.map(|path| (sender.to_owned(), path));
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn remove_if_owner(&self, sender: &str) -> Option<u64> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .owner
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == sender)
+        {
+            guard.owner = None;
+            guard.generation = guard.generation.wrapping_add(1);
+            Some(guard.generation)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn remove_if_owner_and_path(
+        &self,
+        sender: &str,
+        path: &OwnedObjectPath,
+    ) -> Option<u64> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .owner
             .as_ref()
             .is_some_and(|(owner, registered)| owner == sender && registered == path)
         {
-            *guard = None;
-            true
+            guard.owner = None;
+            guard.generation = guard.generation.wrapping_add(1);
+            Some(guard.generation)
         } else {
-            false
+            None
         }
+    }
+
+    pub(crate) fn current_generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owner
+            .is_none()
+    }
+
+    pub(crate) async fn sync_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.sync.lock().await
     }
 }
 
 /// Drops the agent when its owner disconnects from the bus.
 ///
-/// Uses a non-blocking bounded drain/worker split so transient stream errors
-/// never terminate monitoring and bursts of `NameOwnerChanged` signals cannot
-/// stall `zbus`'s socket reader or grow memory without bound.
+/// Uses a non-blocking drain/worker split backed by a coalescing
+/// [`tokio::sync::Notify`] so transient stream errors never terminate
+/// monitoring, bursts of `NameOwnerChanged` signals cannot stall `zbus`'s
+/// socket reader or overflow a queue, and a delayed cleanup can never clear a
+/// newly registered agent.
 pub(crate) async fn watch_owner(shared: Shared) -> Result<Vec<tokio::task::AbortHandle>, ApiError> {
-    const QUEUE_CAPACITY: usize = 256;
-
     let rule = zbus::MatchRule::builder()
         .msg_type(Type::Signal)
         .sender("org.freedesktop.DBus")
@@ -220,7 +260,8 @@ pub(crate) async fn watch_owner(shared: Shared) -> Result<Vec<tokio::task::Abort
         .member("NameOwnerChanged")
         .build()?;
     let mut stream = zbus::MessageStream::for_match_rule(rule, &shared.connection, None).await?;
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(QUEUE_CAPACITY);
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let drain_notify = notify.clone();
     let drain_agent = shared.agent.clone();
     let drain = tokio::spawn(async move {
         while let Some(item) = stream.next().await {
@@ -235,22 +276,67 @@ pub(crate) async fn watch_owner(shared: Shared) -> Result<Vec<tokio::task::Abort
             else {
                 continue;
             };
-            if new.is_empty() && drain_agent.remove_if_owner(&name) {
-                match tx.try_send(name) {
-                    Ok(()) => {}
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(owner)) => {
-                        tracing::warn!(%owner, "agent disconnect queue full");
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return,
-                }
+            if new.is_empty() && drain_agent.remove_if_owner(&name).is_some() {
+                tracing::info!(owner = %name, "agent owner left the bus");
+                drain_notify.notify_one();
             }
         }
     });
     let worker = tokio::spawn(async move {
-        while let Some(owner) = rx.recv().await {
-            tracing::info!(%owner, "agent owner left the bus");
-            let _ = shared.controller.radio().set_agent(None).await;
+        loop {
+            notify.notified().await;
+            let _guard = shared.agent.sync_lock().await;
+            if shared.agent.is_empty() {
+                let _ = shared.controller.radio().set_agent(None).await;
+            }
         }
     });
     Ok(vec![drain.abort_handle(), worker.abort_handle()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(p: &str) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(p).unwrap()
+    }
+
+    #[test]
+    fn slot_generation_prevents_stale_cleanup_after_reregistration() {
+        let slot = AgentSlot::default();
+        assert!(slot.is_empty());
+
+        let (prev_a, gen_a) = slot.install(":1.1", &path("/agent/a")).unwrap();
+        assert_eq!(prev_a, None);
+        assert!(!slot.is_empty());
+        assert_eq!(slot.current_generation(), gen_a);
+
+        // Second caller is rejected while :1.1 owns the slot.
+        assert!(slot.install(":1.2", &path("/agent/b")).is_err());
+
+        // :1.1 disconnects.
+        let removed_gen = slot.remove_if_owner(":1.1").unwrap();
+        assert!(slot.is_empty());
+        assert_ne!(removed_gen, gen_a);
+
+        // :1.2 immediately registers before the disconnect worker runs.
+        let (prev_b, gen_b) = slot.install(":1.2", &path("/agent/b")).unwrap();
+        assert_eq!(prev_b, None);
+        assert!(!slot.is_empty());
+        assert_ne!(slot.current_generation(), removed_gen);
+        assert_eq!(slot.current_generation(), gen_b);
+
+        // Rollback of :1.1 does not touch :1.2.
+        slot.rollback(":1.1", None);
+        assert!(!slot.is_empty());
+        assert_eq!(slot.current_generation(), gen_b);
+
+        // :1.2 unregisters cleanly.
+        assert!(
+            slot.remove_if_owner_and_path(":1.2", &path("/agent/b"))
+                .is_some()
+        );
+        assert!(slot.is_empty());
+    }
 }

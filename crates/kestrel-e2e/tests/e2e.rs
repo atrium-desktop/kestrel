@@ -6,10 +6,11 @@
 
 use std::time::Duration;
 
+use kestrel_api::client::Client;
 use kestrel_e2e::{
     Lab, Process, ctl, daemon_config, enabled, fake_control, fake_wpa, kestrel_daemon, wait_for,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
@@ -17,6 +18,15 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .build()
         .expect("runtime")
         .block_on(future)
+}
+
+async fn dbus_client(lab: &Lab) -> Client {
+    let conn = zbus::connection::Builder::address(lab.bus_address().as_str())
+        .user_id(0)
+        .build()
+        .await
+        .expect("dbus connect");
+    Client::new(conn).await.expect("kestrel client")
 }
 
 fn control<T>(lab: &Lab, method: &str, args: &T) -> zbus::Message
@@ -67,10 +77,37 @@ fn device_state(lab: &Lab, device: &str) -> String {
 }
 
 fn sessions(lab: &Lab) -> Vec<Value> {
-    ctl(lab, &["p2p", "session", "list"], None)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
+    block_on(async {
+        let client = dbus_client(lab).await;
+        let Ok(list) = client.sessions().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for s in list {
+            let Ok(state) = s.state().await else { continue };
+            let Ok(role) = s.role().await else { continue };
+            let Ok(peer) = s.peer().await else { continue };
+            let Ok(group_if) = s.group_interface().await else {
+                continue;
+            };
+            let Ok(peer_ip) = s.peer_ip().await else {
+                continue;
+            };
+            let Ok(autonomous) = s.autonomous().await else {
+                continue;
+            };
+            out.push(json!({
+                "path": s.inner().path().as_str(),
+                "state": state,
+                "role": role,
+                "peer": peer,
+                "group_interface": group_if,
+                "peer_ip": peer_ip,
+                "autonomous": autonomous,
+            }));
+        }
+        out
+    })
 }
 
 struct Setup {
@@ -120,7 +157,7 @@ impl Setup {
         let added = ctl(
             &self.lab,
             &[
-                "profile",
+                "network",
                 "add",
                 "lab-home",
                 "--security",
@@ -129,7 +166,7 @@ impl Setup {
             ],
             Some("correct horse battery\n"),
         )
-        .expect("profile add");
+        .expect("network add");
         added["id"].as_str().expect("id").to_owned()
     }
 
@@ -193,7 +230,7 @@ fn station_gets_its_address_from_networkd_and_releases_it() {
         );
     }
 
-    ctl(lab, &["wifi", "disconnect"], None).unwrap();
+    ctl(lab, &["disconnect"], None).unwrap();
     assert_eq!(device_state(lab, "wlan0"), "idle");
     wait_for("unit removed", Duration::from_secs(10), || {
         lab.kestrel_units().is_empty()
@@ -207,12 +244,12 @@ fn station_gets_its_address_from_networkd_and_releases_it() {
 }
 
 #[test]
-fn connect_status_history_and_autoconnect_work() {
+fn connect_status_and_autoconnect_work() {
     let Some(setup) = Setup::start() else { return };
     let lab = &setup.lab;
     let connected = ctl(
         lab,
-        &["wifi", "connect", "lab-home", "--secret-stdin", "-t", "30"],
+        &["connect", "lab-home", "--secret-stdin", "-t", "30"],
         Some("correct horse battery\n"),
     )
     .unwrap();
@@ -237,12 +274,12 @@ fn connect_status_history_and_autoconnect_work() {
     assert_eq!(status["online_state"], "online");
     assert_eq!(status["dns"], serde_json::json!(["10.77.0.1"]));
 
-    let scan = ctl(lab, &["wifi", "scan", "--cached"], None).unwrap();
+    let scan = ctl(lab, &["scan", "--cached"], None).unwrap();
     assert_eq!(scan[0]["ssid"], "lab-home");
     assert_eq!(scan[0]["known"], true);
     assert_eq!(scan[0]["profile"], status["profile"]);
 
-    let profiles = ctl(lab, &["profile", "list"], None).unwrap();
+    let profiles = ctl(lab, &["network", "list"], None).unwrap();
     assert!(
         profiles
             .as_array()
@@ -251,28 +288,14 @@ fn connect_status_history_and_autoconnect_work() {
             .any(|profile| profile["ssid"] == "lab-home")
     );
 
-    wait_for("history entry", Duration::from_secs(10), || {
-        ctl(lab, &["wifi", "history", "-n", "10"], None)
-            .ok()
-            .and_then(|history| {
-                history.as_array().map(|events| {
-                    events
-                        .iter()
-                        .any(|event| event["ssid"] == "lab-home" && event["outcome"] == "connected")
-                })
-            })
-            .unwrap_or(false)
-    });
-
-    ctl(lab, &["wifi", "autoconnect", "off"], None).unwrap();
+    ctl(lab, &["disconnect"], None).unwrap();
     let status = ctl(lab, &["status", "wlan0"], None).unwrap();
-    assert_eq!(status["state"], "connected");
     assert_eq!(status["autoconnect_enabled"], false);
-    ctl(lab, &["wifi", "autoconnect", "on"], None).unwrap();
+    ctl(lab, &["connect"], None).unwrap();
     let status = ctl(lab, &["status", "wlan0"], None).unwrap();
     assert_eq!(status["autoconnect_enabled"], true);
 
-    ctl(lab, &["profile", "delete", "lab-home", "-y"], None).unwrap();
+    ctl(lab, &["forget", "lab-home", "-y"], None).unwrap();
     wait_for("idle after delete", Duration::from_secs(10), || {
         device_state(lab, "wlan0") == "idle"
     });
@@ -289,13 +312,16 @@ fn p2p_group_owner_serves_dhcp_through_networkd() {
         "DHCP=ipv4\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n",
     );
 
-    let session = ctl(
-        lab,
-        &["p2p", "connect", "02:00:00:00:aa:42", "--no-wait"],
-        None,
-    )
-    .unwrap();
-    let session_id = session["id"].as_str().unwrap().to_owned();
+    let session_path = block_on(async {
+        dbus_client(lab)
+            .await
+            .p2p("wlan0")
+            .await
+            .unwrap()
+            .connect("02:00:00:00:aa:42", "pbc", "", 7, false)
+            .await
+            .unwrap()
+    });
     wait_for("connect issued", Duration::from_secs(10), || {
         fake_calls(lab)
             .iter()
@@ -323,7 +349,16 @@ fn p2p_group_owner_serves_dhcp_through_networkd() {
         "the reported peer address must be the lease networkd handed out"
     );
 
-    ctl(lab, &["p2p", "session", "close", &session_id], None).unwrap();
+    block_on(async {
+        dbus_client(lab)
+            .await
+            .session(session_path)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    });
     wait_for("group removed", Duration::from_secs(10), || {
         fake_calls(lab).contains(&"P2P.Disconnect p2p-wlan0-0".to_owned())
     });
@@ -345,13 +380,16 @@ fn autonomous_group_owner_serves_dhcp_through_networkd() {
         "DHCP=ipv4\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n",
     );
 
-    let session = ctl(
-        lab,
-        &["p2p", "start-group", "-f", "2412", "--no-wait"],
-        None,
-    )
-    .unwrap();
-    let session_id = session["id"].as_str().unwrap().to_owned();
+    let session_path = block_on(async {
+        dbus_client(lab)
+            .await
+            .p2p("wlan0")
+            .await
+            .unwrap()
+            .start_group(2412, false)
+            .await
+            .unwrap()
+    });
     wait_for("group add issued", Duration::from_secs(10), || {
         fake_calls(lab)
             .iter()
@@ -384,7 +422,16 @@ fn autonomous_group_owner_serves_dhcp_through_networkd() {
         [format!("{}/24", ready["peer_ip"].as_str().unwrap())]
     );
 
-    ctl(lab, &["p2p", "session", "close", &session_id], None).unwrap();
+    block_on(async {
+        dbus_client(lab)
+            .await
+            .session(session_path)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    });
     wait_for("group removed", Duration::from_secs(10), || {
         fake_calls(lab).contains(&"P2P.Disconnect p2p-wlan0-0".to_owned())
     });
@@ -405,19 +452,16 @@ fn p2p_client_obtains_an_address_from_the_remote_group_owner() {
         "go0",
         "Address=10.88.0.1/24\nDHCPServer=yes\n\n[DHCPServer]\nPersistLeases=runtime\nEmitDNS=no\n",
     );
-    ctl(
-        lab,
-        &[
-            "p2p",
-            "connect",
-            "02:00:00:00:aa:43",
-            "--go-intent",
-            "0",
-            "--no-wait",
-        ],
-        None,
-    )
-    .unwrap();
+    block_on(async {
+        dbus_client(lab)
+            .await
+            .p2p("wlan0")
+            .await
+            .unwrap()
+            .connect("02:00:00:00:aa:43", "pbc", "", 0, false)
+            .await
+            .unwrap();
+    });
     control(lab, "StartGroup", &("wlan0", "p2p-wlan0-1", false));
     wait_for("client session ready", Duration::from_secs(30), || {
         sessions(lab)
@@ -450,7 +494,7 @@ fn hotspot_takes_the_radio_and_restores_the_station() {
 
     let active = ctl(
         lab,
-        &["hotspot", "start", "lab-ap", "--security", "open"],
+        &["hotspot", "on", "lab-ap", "--security", "open"],
         None,
     )
     .unwrap();
@@ -467,8 +511,8 @@ fn hotspot_takes_the_radio_and_restores_the_station() {
     assert_eq!(device_state(lab, "wlan0"), "disabled");
     assert_eq!(lab.kestrel_units(), ["10-kestrel-wlan0.network"]);
 
-    ctl(lab, &["hotspot", "stop"], None).unwrap();
-    let stopped = ctl(lab, &["hotspot", "status", "-d", "wlan0"], None).unwrap();
+    ctl(lab, &["hotspot", "off"], None).unwrap();
+    let stopped = ctl(lab, &["hotspot", "-d", "wlan0"], None).unwrap();
     assert_eq!(stopped["state"], "stopped");
     // The station gets the radio back and autoconnects to its saved profile.
     setup.wait_connected();
@@ -488,12 +532,16 @@ fn crash_leftovers_are_swept_and_shutdown_leaves_nothing() {
     setup.wait_connected();
     let lab = &setup.lab;
     lab.veth("p2p-wlan0-0", "peer0");
-    ctl(
-        lab,
-        &["p2p", "connect", "02:00:00:00:aa:42", "--no-wait"],
-        None,
-    )
-    .unwrap();
+    block_on(async {
+        dbus_client(lab)
+            .await
+            .p2p("wlan0")
+            .await
+            .unwrap()
+            .connect("02:00:00:00:aa:42", "pbc", "", 7, false)
+            .await
+            .unwrap();
+    });
     control(lab, "StartGroup", &("wlan0", "p2p-wlan0-0", true));
     wait_for("both bound", Duration::from_secs(30), || {
         lab.kestrel_units().len() == 2
@@ -563,9 +611,9 @@ fn crash_leftovers_are_swept_and_shutdown_leaves_nothing() {
     control(lab, "SetSleep", &(false,));
     setup.wait_connected();
 
-    // Persistent radio off across daemon restart.
-    ctl(lab, &["radio", "off"], None).unwrap();
-    wait_for("disabled on radio off", Duration::from_secs(10), || {
+    // Persistent wireless off across daemon restart.
+    ctl(lab, &["off"], None).unwrap();
+    wait_for("disabled on wireless off", Duration::from_secs(10), || {
         device_state(lab, "wlan0") == "disabled"
     });
     setup.daemon.take().unwrap().terminate();
@@ -574,7 +622,7 @@ fn crash_leftovers_are_swept_and_shutdown_leaves_nothing() {
     let overview = ctl(lab, &["status"], None).unwrap();
     assert_eq!(overview["wireless_enabled"], false);
     assert_eq!(device_state(lab, "wlan0"), "disabled");
-    ctl(lab, &["radio", "on"], None).unwrap();
+    ctl(lab, &["on"], None).unwrap();
     setup.wait_connected();
 
     // Graceful shutdown releases everything.
@@ -600,24 +648,11 @@ fn enterprise_8021x_imports_cert_uploads_blobs_and_binds_networkd() {
         "-----BEGIN CERTIFICATE-----\nMAowAwIBAQMDAAEC\n-----END CERTIFICATE-----\n",
     )
     .unwrap();
-    let cert = ctl(
-        lab,
-        &[
-            "certificate",
-            "add",
-            ca_path.to_str().unwrap(),
-            "--name",
-            "Corp CA",
-        ],
-        None,
-    )
-    .unwrap();
-    let cert_id = cert["id"].as_str().unwrap().to_owned();
 
     ctl(
         lab,
         &[
-            "profile",
+            "network",
             "add",
             "corp-eap",
             "--security",
@@ -629,7 +664,7 @@ fn enterprise_8021x_imports_cert_uploads_blobs_and_binds_networkd() {
             "--phase2",
             "mschapv2",
             "--ca-cert",
-            &cert_id,
+            ca_path.to_str().unwrap(),
             "--domain-suffix-match",
             "radius.corp.example",
             "--secret-stdin",
@@ -644,7 +679,7 @@ fn enterprise_8021x_imports_cert_uploads_blobs_and_binds_networkd() {
     });
     assert_eq!(blob_names(lab, "wlan0"), ["kestrel-ca"]);
 
-    ctl(lab, &["wifi", "disconnect"], None).unwrap();
+    ctl(lab, &["disconnect"], None).unwrap();
     assert_eq!(device_state(lab, "wlan0"), "idle");
     wait_for(
         "enterprise blobs removed after disconnect",
@@ -669,22 +704,34 @@ fn persistent_p2p_group_reconnects_via_networkd() {
         ),
     );
     wait_for("persistent group saved", Duration::from_secs(10), || {
-        ctl(lab, &["p2p", "group", "list"], None)
-            .ok()
-            .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-            .unwrap_or(false)
+        block_on(async {
+            dbus_client(lab)
+                .await
+                .p2p_groups()
+                .await
+                .is_ok_and(|g| !g.is_empty())
+        })
     });
-    let groups = ctl(lab, &["p2p", "group", "list"], None).unwrap();
-    let group_id = groups[0]["id"].as_str().unwrap().to_owned();
+    let group_path = block_on(async {
+        let groups = dbus_client(lab).await.p2p_groups().await.unwrap();
+        groups[0].inner().path().to_owned()
+    });
 
     lab.veth("p2p-wlan0-0", "peer0");
     lab.remote_unit(
         "peer0",
         "IPv6AcceptRA=no\n[Network]\nDHCP=ipv4\n[DHCPv4]\nUseDNS=no\nUseRoutes=no\n",
     );
-    let session = ctl(lab, &["p2p", "reconnect", &group_id, "--no-wait"], None).unwrap();
-    let session_id = session["id"].as_str().unwrap().to_owned();
-    let session_path = session["path"].as_str().unwrap().to_owned();
+    let session_path = block_on(async {
+        dbus_client(lab)
+            .await
+            .p2p("wlan0")
+            .await
+            .unwrap()
+            .start_persistent_group(&group_path, 0)
+            .await
+            .unwrap()
+    });
     control(lab, "StartGroup", &("wlan0", "p2p-wlan0-0", true));
 
     wait_for(
@@ -693,7 +740,7 @@ fn persistent_p2p_group_reconnects_via_networkd() {
         || {
             sessions(lab)
                 .iter()
-                .any(|s| s["path"] == session_path && s["state"] == "ready")
+                .any(|s| s["path"] == session_path.as_str() && s["state"] == "ready")
         },
     );
     let calls = fake_calls(lab);
@@ -704,7 +751,16 @@ fn persistent_p2p_group_reconnects_via_networkd() {
     );
     assert_eq!(lab.ipv4("p2p-wlan0-0"), ["192.168.49.1/24"]);
 
-    ctl(lab, &["p2p", "session", "close", &session_id], None).unwrap();
+    block_on(async {
+        dbus_client(lab)
+            .await
+            .session(session_path)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    });
     wait_for("persistent session gone", Duration::from_secs(10), || {
         sessions(lab).is_empty()
     });

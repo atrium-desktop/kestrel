@@ -103,7 +103,6 @@ pub(crate) struct Storage {
     pub(crate) secrets: PathBuf,
     pub(crate) certs: PathBuf,
     pub(crate) p2p_groups: PathBuf,
-    pub(crate) history: PathBuf,
     pub(crate) state: PathBuf,
     pub(crate) secret_backend: SecretBackend,
 }
@@ -115,7 +114,6 @@ impl Default for Storage {
             secrets: PathBuf::from("/var/lib/kestrel/secrets"),
             certs: PathBuf::from("/var/lib/kestrel/certs"),
             p2p_groups: PathBuf::from("/var/lib/kestrel/p2p-groups"),
-            history: PathBuf::from("/var/lib/kestrel/history.jsonl"),
             state: PathBuf::from("/var/lib/kestrel/state.toml"),
             secret_backend: SecretBackend::SystemdCreds,
         }

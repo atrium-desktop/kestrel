@@ -62,13 +62,13 @@ pub(crate) async fn update(shared: &Shared, snapshot: SessionSnapshot) -> zbus::
 
 #[zbus::interface(name = "com.hihusky.Kestrel.Session")]
 impl Session {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn device(&self) -> OwnedObjectPath {
         device_path(&self.snapshot.device)
     }
 
     /// The peer's P2P device address; empty for an autonomous group.
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn peer(&self) -> String {
         self.snapshot
             .peer
@@ -77,13 +77,13 @@ impl Session {
     }
 
     /// Whether the peer initiated the connection.
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn incoming(&self) -> bool {
         self.snapshot.incoming
     }
 
     /// Whether the group was started without GO negotiation.
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn autonomous(&self) -> bool {
         self.snapshot.autonomous
     }

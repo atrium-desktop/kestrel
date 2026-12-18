@@ -33,8 +33,6 @@ pub enum FailureReason {
     NoSubnet,
     /// The device disappeared or wireless was disabled.
     DeviceUnavailable,
-    /// The user or a consumer cancelled the operation.
-    Cancelled,
     /// The backend does not support the operation.
     NotSupported(String),
     /// Any other backend error. The detail is diagnostic only.
@@ -55,7 +53,6 @@ impl FailureReason {
             Self::PeerDisconnected => "peer-disconnected",
             Self::NoSubnet => "no-subnet",
             Self::DeviceUnavailable => "device-unavailable",
-            Self::Cancelled => "cancelled",
             Self::NotSupported(_) => "not-supported",
             Self::Backend(_) => "backend",
         }
@@ -120,7 +117,6 @@ mod tests {
                 "device-unavailable",
                 false,
             ),
-            (FailureReason::Cancelled, "cancelled", false),
             (
                 FailureReason::NotSupported("p2p".into()),
                 "not-supported",

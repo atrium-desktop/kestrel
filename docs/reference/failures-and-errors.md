@@ -6,7 +6,7 @@ Reference catalog of Kestrel's stable failure codes, D-Bus error names, polkit a
 
 ## 1. Stable Failure Codes (`FailureReason`)
 
-Exposed in `Device.LastFailure`, `Session.Failure`, `Hotspot.Failure`, `Manager.History`, and agent `RequestSecret(..., reason)`. Consumers must branch on the code string, never on the human-readable `…Detail` string.
+Exposed in `Device.LastFailure`, `Session.Failure`, `Hotspot.Failure`, and agent `RequestSecret(..., reason)`. Consumers must branch on the code string, never on the human-readable `…Detail` string.
 
 | Code | Transient? | Meaning |
 | :--- | :--- | :--- |
@@ -21,7 +21,6 @@ Exposed in `Device.LastFailure`, `Session.Failure`, `Hotspot.Failure`, `Manager.
 | `peer-disconnected` | No | The remote peer ended the P2P group. |
 | `no-subnet` | No | Every subnet in `[p2p].subnet_pool` is currently allocated to another P2P group or hotspot. |
 | `device-unavailable` | No | Wireless interface disappeared, hardware rfkill engaged, or wireless was turned off. |
-| `cancelled` | No | Operation was cancelled by the user or another consumer. |
 | `not-supported` | No | The active wireless backend or driver cannot enforce the requested mode or feature. |
 | `backend` | Yes | Unclassified error returned by the L2 or L3 backend; see `…Detail` and daemon logs. |
 

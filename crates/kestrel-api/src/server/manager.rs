@@ -8,16 +8,8 @@ use super::Shared;
 use super::agent::DbusAgent;
 use crate::{
     API_VERSION, Action, ApiError, ProfileSettings, ROOT_PATH, SecretBundle, cert_path,
-    device_path, profile_from_settings, profile_path, secrets_from_bundle,
+    profile_from_settings, profile_path, secrets_from_bundle,
 };
-
-fn no_device_path() -> OwnedObjectPath {
-    OwnedObjectPath::try_from("/").expect("valid path")
-}
-
-fn default_device_path(name: Option<&kestrel_model::InterfaceName>) -> OwnedObjectPath {
-    name.map_or_else(no_device_path, device_path)
-}
 
 #[derive(Debug)]
 pub(crate) struct Manager {
@@ -25,16 +17,14 @@ pub(crate) struct Manager {
     wireless_enabled: bool,
     wireless_hardware_enabled: bool,
     online_state: OnlineState,
-    default_device: OwnedObjectPath,
-    configured_default_device: String,
+    default_device: String,
 }
 
 impl Manager {
     pub(crate) async fn new(shared: Shared) -> Result<Self, ApiError> {
         let snapshot = shared.controller.radio().snapshot().await?;
-        let default_device = default_device_path(snapshot.default_device.as_ref());
-        let configured_default_device = snapshot
-            .configured_default_device
+        let default_device = snapshot
+            .default_device
             .map(kestrel_model::InterfaceName::into_string)
             .unwrap_or_default();
         Ok(Self {
@@ -43,7 +33,6 @@ impl Manager {
             wireless_hardware_enabled: snapshot.wireless_hardware_enabled,
             online_state: snapshot.online_state,
             default_device,
-            configured_default_device,
         })
     }
 }
@@ -60,11 +49,6 @@ pub(crate) async fn refresh(shared: &Shared) -> zbus::Result<()> {
         .snapshot()
         .await
         .map_err(|e| zbus::Error::Failure(e.to_string()))?;
-    let default_device = default_device_path(snapshot.default_device.as_ref());
-    let configured_default_device = snapshot
-        .configured_default_device
-        .map(kestrel_model::InterfaceName::into_string)
-        .unwrap_or_default();
     let mut guard = iface.get_mut().await;
     if guard.wireless_enabled != snapshot.wireless_enabled {
         guard.wireless_enabled = snapshot.wireless_enabled;
@@ -82,23 +66,13 @@ pub(crate) async fn refresh(shared: &Shared) -> zbus::Result<()> {
         guard.online_state = snapshot.online_state;
         guard.online_state_changed(iface.signal_emitter()).await?;
     }
-    if guard.default_device != default_device {
-        guard.default_device = default_device;
-        guard.default_device_changed(iface.signal_emitter()).await?;
-    }
-    if guard.configured_default_device != configured_default_device {
-        guard.configured_default_device = configured_default_device;
-        guard
-            .configured_default_device_changed(iface.signal_emitter())
-            .await?;
-    }
     Ok(())
 }
 
 #[zbus::interface(name = "com.hihusky.Kestrel.Manager")]
 impl Manager {
     /// API version. Clients reject an unexpected value.
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     #[allow(clippy::unused_self)]
     fn version(&self) -> &str {
         API_VERSION
@@ -119,14 +93,9 @@ impl Manager {
         self.online_state.as_str()
     }
 
-    #[zbus(property)]
-    fn default_device(&self) -> OwnedObjectPath {
-        self.default_device.clone()
-    }
-
-    #[zbus(property)]
-    fn configured_default_device(&self) -> &str {
-        &self.configured_default_device
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn default_device(&self) -> &str {
+        &self.default_device
     }
 
     async fn set_wireless_enabled(
@@ -185,32 +154,6 @@ impl Manager {
         Ok(cert_path(id))
     }
 
-    /// Recent connection events, newest first:
-    /// `(unix_seconds, device, ssid, profile_id, outcome, detail)`.
-    async fn history(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<(u64, String, String, String, String, String)>, ApiError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let limit = usize::try_from(limit.min(500)).unwrap_or(500);
-        let events = self.shared.catalog.history(limit).await?;
-        Ok(events
-            .into_iter()
-            .map(|event| {
-                (
-                    event.at,
-                    event.device,
-                    event.ssid,
-                    event.profile.map(|id| id.to_string()).unwrap_or_default(),
-                    event.outcome.as_str().to_owned(),
-                    event.detail.unwrap_or_default(),
-                )
-            })
-            .collect())
-    }
-
     /// Registers the caller's agent object. One agent at a time; it is
     /// dropped automatically when its owner leaves the bus.
     async fn register_agent(
@@ -222,7 +165,7 @@ impl Manager {
             .shared
             .authorize(&header, Action::RegisterAgent)
             .await?;
-        let previous = self.shared.agent.install(&sender, &path)?;
+        let (previous, generation) = self.shared.agent.install(&sender, &path)?;
         // Verify the caller is still connected after installing so a
         // disconnect during polkit authorization cannot strand the slot.
         let dbus = zbus::fdo::DBusProxy::builder(&self.shared.connection)
@@ -242,6 +185,10 @@ impl Manager {
             return Err(ApiError::AccessDenied("agent caller disconnected".into()));
         }
         let agent = DbusAgent::new(self.shared.connection.clone(), sender.clone(), path);
+        let _sync_guard = self.shared.agent.sync_lock().await;
+        if self.shared.agent.current_generation() != generation {
+            return Err(ApiError::AccessDenied("agent caller disconnected".into()));
+        }
         if let Err(error) = self
             .shared
             .controller
@@ -265,8 +212,11 @@ impl Manager {
             .sender()
             .map(ToString::to_string)
             .ok_or_else(|| ApiError::AccessDenied("anonymous caller".into()))?;
-        if self.shared.agent.remove_if_owner_and_path(&sender, &path) {
-            self.shared.controller.radio().set_agent(None).await?;
+        if let Some(generation) = self.shared.agent.remove_if_owner_and_path(&sender, &path) {
+            let _sync_guard = self.shared.agent.sync_lock().await;
+            if self.shared.agent.current_generation() == generation {
+                self.shared.controller.radio().set_agent(None).await?;
+            }
             Ok(())
         } else {
             Err(ApiError::AccessDenied(

@@ -6,8 +6,8 @@ use std::fmt;
 
 use async_trait::async_trait;
 use kestrel_model::{
-    CertId, Certificate, ConnectionEvent, P2pGroupId, P2pGroupProfile, ProfileId, ProfileSecrets,
-    SecretKey, WifiProfile,
+    CertId, Certificate, P2pGroupId, P2pGroupProfile, ProfileId, ProfileSecrets, SecretKey,
+    WifiProfile,
 };
 
 use crate::PortResult;
@@ -30,8 +30,6 @@ pub trait ProfileRepository: Send + Sync + fmt::Debug {
 #[async_trait]
 pub trait CertStore: Send + Sync + fmt::Debug {
     async fn load_all(&self) -> PortResult<Vec<Certificate>>;
-
-    async fn get(&self, id: CertId) -> PortResult<Option<Certificate>>;
 
     async fn save(&self, cert: &Certificate) -> PortResult<()>;
 
@@ -61,15 +59,6 @@ pub trait SecretStore: Send + Sync + fmt::Debug {
 
     /// Idempotent.
     async fn delete(&self, key: SecretKey) -> PortResult<()>;
-}
-
-/// A bounded, durable connection history.
-#[async_trait]
-pub trait HistoryStore: Send + Sync + fmt::Debug {
-    async fn record(&self, event: &ConnectionEvent) -> PortResult<()>;
-
-    /// Most recent events first, at most `limit`.
-    async fn recent(&self, limit: usize) -> PortResult<Vec<ConnectionEvent>>;
 }
 
 /// Durable daemon state (such as the software wireless toggle) that survives

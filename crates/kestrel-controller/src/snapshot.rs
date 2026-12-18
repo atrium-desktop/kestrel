@@ -4,7 +4,6 @@
 
 use std::net::IpAddr;
 
-use kestrel_machines::station::StationSnapshot;
 use kestrel_model::{
     Bss, FailureReason, HotspotSecurity, InterfaceName, Ipv4Net, MacAddress, OnlineState, P2pPeer,
     P2pRole, ProfileId, ProfileSecurity, SessionId, Ssid,
@@ -19,7 +18,6 @@ pub struct RadioSnapshot {
     pub wireless_hardware_enabled: bool,
     pub online_state: OnlineState,
     pub default_device: Option<InterfaceName>,
-    pub configured_default_device: Option<InterfaceName>,
 }
 
 /// One visible BSS paired with its highest-priority matching saved profile.
@@ -27,6 +25,21 @@ pub struct RadioSnapshot {
 pub struct ScanEntry {
     pub bss: Bss,
     pub profile: Option<ProfileId>,
+}
+
+/// Station status for one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StationStatusSnapshot {
+    pub state: &'static str,
+    pub active_profile: Option<ProfileId>,
+    pub bssid: Option<MacAddress>,
+    pub signal: Option<i16>,
+    pub scanning: bool,
+    pub last_failure: Option<FailureReason>,
+    /// True after a user disconnect: autoconnect waits for an explicit
+    /// connect or a profile change.
+    pub autoconnect_held: bool,
+    pub needs_secrets: Vec<ProfileId>,
 }
 
 /// SoftAP / hotspot status for one device.
@@ -49,7 +62,7 @@ pub struct DeviceSnapshot {
     pub address: Option<MacAddress>,
     pub capabilities: Capabilities,
     pub supported_security: Vec<ProfileSecurity>,
-    pub station: StationSnapshot,
+    pub station: StationStatusSnapshot,
     pub hotspot: HotspotStatusSnapshot,
     pub p2p_finding: bool,
     /// SSID of the active profile, once known.

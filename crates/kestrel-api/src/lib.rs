@@ -6,8 +6,11 @@
 //! - Root object: `/com/hihusky/Kestrel`, implementing
 //!   `org.freedesktop.DBus.ObjectManager` and `com.hihusky.Kestrel.Manager`.
 //! - `.../Device/<name>`: `com.hihusky.Kestrel.Device` (plus
-//!   `com.hihusky.Kestrel.P2P` on capable devices).
+//!   `com.hihusky.Kestrel.P2P` and `com.hihusky.Kestrel.Hotspot` on capable
+//!   devices).
 //! - `.../Profile/<id>`: `com.hihusky.Kestrel.Profile`.
+//! - `.../Certificate/<id>`: `com.hihusky.Kestrel.Certificate`.
+//! - `.../P2pGroup/<id>`: `com.hihusky.Kestrel.P2pGroup`.
 //! - `.../Session/<n>`: `com.hihusky.Kestrel.Session`, one per Wi-Fi Direct
 //!   connection.
 //!
@@ -18,7 +21,6 @@
 //! `com.hihusky.Kestrel.Error.*`, and consumers branch on the name, never
 //! on the message. See `docs/dbus-api.md`.
 
-#[cfg(feature = "server")]
 mod auth;
 pub mod bus;
 #[cfg(feature = "client")]
@@ -29,8 +31,9 @@ mod paths;
 #[cfg(feature = "server")]
 mod server;
 
+pub use auth::Action;
 #[cfg(feature = "server")]
-pub use auth::{Action, AllowAll, Authorizer, Polkit};
+pub use auth::{AllowAll, Authorizer, Polkit};
 pub use convert::{
     HotspotSettings, ProfileSettings, SecretBundle, hotspot_from_settings, profile_from_settings,
     secrets_from_bundle, settings_from_profile,

@@ -7,10 +7,12 @@
 
 use std::time::Duration;
 
+use kestrel_api::client::Client;
 use kestrel_e2e::{
     Lab, Process, ctl, daemon_config, enabled, fake_control, fake_wpa, kestrel_daemon, wait_for,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+use zbus::OwnedObjectPath;
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
@@ -18,6 +20,15 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .build()
         .expect("runtime")
         .block_on(future)
+}
+
+async fn dbus_client(lab: &Lab) -> Client {
+    let conn = zbus::connection::Builder::address(lab.bus_address().as_str())
+        .user_id(0)
+        .build()
+        .await
+        .expect("dbus connect");
+    Client::new(conn).await.expect("kestrel client")
 }
 
 fn control<T>(lab: &Lab, method: &str, args: &T) -> zbus::Message
@@ -54,10 +65,21 @@ fn device_state(lab: &Lab, device: &str) -> String {
 }
 
 fn sessions(lab: &Lab) -> Vec<Value> {
-    ctl(lab, &["p2p", "session", "list"], None)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
+    block_on(async {
+        let client = dbus_client(lab).await;
+        let Ok(list) = client.sessions().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for s in list {
+            let Ok(state) = s.state().await else { continue };
+            out.push(json!({
+                "path": s.inner().path().as_str(),
+                "state": state,
+            }));
+        }
+        out
+    })
 }
 
 struct E2eSetup {
@@ -127,7 +149,7 @@ fn wrong_password_marks_needs_secrets_and_recovers_after_edit() {
     let added = ctl(
         lab,
         &[
-            "profile",
+            "network",
             "add",
             "lab-home",
             "--security",
@@ -136,24 +158,14 @@ fn wrong_password_marks_needs_secrets_and_recovers_after_edit() {
         ],
         Some("wrong-password\n"),
     )
-    .expect("profile add");
+    .expect("network add");
     let id = added["id"].as_str().expect("id");
 
-    // Autoconnect tries and fails authentication, recording outcome = "failed" in history.
+    // Autoconnect tries and fails authentication, reporting `last_failure` on the device.
     wait_for(
-        "failed attempt recorded in history",
+        "failed attempt reported on wlan0",
         Duration::from_secs(20),
-        || {
-            ctl(lab, &["wifi", "history", "-n", "10"], None)
-                .ok()
-                .and_then(|h| {
-                    h.as_array().map(|arr| {
-                        arr.iter()
-                            .any(|e| e["ssid"] == "lab-home" && e["outcome"] == "failed")
-                    })
-                })
-                .unwrap_or(false)
-        },
+        || ctl(lab, &["status", "wlan0"], None).is_ok_and(|s| s["last_failure"] == "auth-failed"),
     );
     wait_for(
         "wlan0 idle after auth failure",
@@ -161,17 +173,17 @@ fn wrong_password_marks_needs_secrets_and_recovers_after_edit() {
         || device_state(lab, "wlan0") == "idle",
     );
 
-    // Fix the secret via `profile edit` and connect explicitly.
+    // Fix the secret via `network edit` and connect explicitly.
     ctl(
         lab,
-        &["profile", "edit", id, "--secret-stdin"],
+        &["network", "edit", id, "--secret-stdin"],
         Some("correct horse battery\n"),
     )
-    .expect("profile edit");
-    let shown = ctl(lab, &["profile", "show", id], None).expect("profile show");
+    .expect("network edit");
+    let shown = ctl(lab, &["network", "show", id], None).expect("network show");
     assert_eq!(shown["has_secret"], true);
 
-    ctl(lab, &["wifi", "connect", id, "--no-wait"], None).expect("wifi connect");
+    ctl(lab, &["connect", id, "--no-wait"], None).expect("connect");
     wait_for(
         "wlan0 connected after secret fix",
         Duration::from_secs(30),
@@ -194,7 +206,7 @@ fn profile_crud_and_scan_all_work_end_to_end() {
     let added = ctl(
         lab,
         &[
-            "profile",
+            "network",
             "add",
             "lab-guest",
             "--security",
@@ -205,13 +217,13 @@ fn profile_crud_and_scan_all_work_end_to_end() {
         ],
         None,
     )
-    .expect("profile add");
+    .expect("network add");
     let id = added["id"].as_str().expect("id").to_owned();
 
     ctl(
         lab,
         &[
-            "profile",
+            "network",
             "edit",
             &id,
             "--priority",
@@ -221,14 +233,14 @@ fn profile_crud_and_scan_all_work_end_to_end() {
         ],
         None,
     )
-    .expect("profile edit");
+    .expect("network edit");
 
-    let shown = ctl(lab, &["profile", "show", &id], None).expect("profile show");
+    let shown = ctl(lab, &["network", "show", &id], None).expect("network show");
     assert_eq!(shown["priority"], 50);
     assert_eq!(shown["name"], "Guest Network");
     assert_eq!(shown["autoconnect"], false);
 
-    let scan_all = ctl(lab, &["wifi", "scan", "--all"], None).expect("wifi scan --all");
+    let scan_all = ctl(lab, &["scan", "--all"], None).expect("scan --all");
     assert!(
         scan_all
             .as_array()
@@ -236,12 +248,11 @@ fn profile_crud_and_scan_all_work_end_to_end() {
             .iter()
             .any(|bss| bss["ssid"] == "lab-home")
     );
-    let cached_all =
-        ctl(lab, &["wifi", "scan", "--cached", "--all"], None).expect("wifi scan --cached --all");
+    let cached_all = ctl(lab, &["scan", "--cached", "--all"], None).expect("scan --cached --all");
     assert_ne!(cached_all.as_array().expect("array").len(), 0);
 
-    ctl(lab, &["profile", "delete", &id, "-y"], None).expect("profile delete");
-    let profiles = ctl(lab, &["profile", "list"], None).expect("profile list");
+    ctl(lab, &["forget", &id, "-y"], None).expect("forget");
+    let profiles = ctl(lab, &["network", "list"], None).expect("network list");
     assert!(
         !profiles
             .as_array()
@@ -263,20 +274,16 @@ fn p2p_pin_connect_and_missing_session_close() {
         "DHCP=ipv4\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n",
     );
 
-    let created = ctl(
-        lab,
-        &[
-            "p2p",
-            "connect",
-            "02:00:00:00:aa:55",
-            "--pin-stdin",
-            "--no-wait",
-        ],
-        Some("12345670\n"),
-    )
-    .expect("p2p connect");
-    let session_id = created["id"].as_str().expect("id").to_owned();
-    let session_path = created["path"].as_str().expect("path").to_owned();
+    let session_path = block_on(async {
+        let client = dbus_client(lab).await;
+        client
+            .p2p("wlan0")
+            .await
+            .expect("p2p")
+            .connect("02:00:00:00:aa:55", "keypad", "12345670", 7, false)
+            .await
+            .expect("p2p connect")
+    });
 
     wait_for("pin connect issued", Duration::from_secs(10), || {
         fake_calls(lab)
@@ -288,15 +295,36 @@ fn p2p_pin_connect_and_missing_session_close() {
     wait_for("p2p session ready", Duration::from_secs(20), || {
         sessions(lab)
             .iter()
-            .any(|s| s["path"] == session_path && s["state"] == "ready")
+            .any(|s| s["path"] == session_path.as_str() && s["state"] == "ready")
     });
 
-    ctl(lab, &["p2p", "session", "close", &session_id], None).expect("p2p session close");
+    block_on(async {
+        let client = dbus_client(lab).await;
+        client
+            .session(session_path)
+            .await
+            .expect("session")
+            .close()
+            .await
+            .expect("p2p session close");
+    });
     wait_for("session removed", Duration::from_secs(10), || {
         sessions(lab).is_empty()
     });
 
     // Closing a non-existent session should fail cleanly.
-    let err = ctl(lab, &["p2p", "session", "close", "999999"], None).unwrap_err();
+    let err = block_on(async {
+        let client = dbus_client(lab).await;
+        let missing =
+            OwnedObjectPath::try_from("/com/hihusky/Kestrel/P2pSession/999999").expect("path");
+        client
+            .session(missing)
+            .await
+            .expect("proxy")
+            .close()
+            .await
+            .unwrap_err()
+            .to_string()
+    });
     assert_ne!(err, "");
 }

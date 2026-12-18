@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use kestrel_controller::{DeviceSnapshot, HotspotStatusSnapshot, StationState};
+use kestrel_controller::{DeviceSnapshot, HotspotStatusSnapshot};
 use kestrel_model::{GoIntent, InterfaceName, MacAddress, P2pPeer, WpsMethod, WpsPin};
 use kestrel_ports::l3::L3Phase;
 use zbus::OwnedObjectPath;
@@ -29,32 +29,6 @@ pub(crate) struct P2p {
 }
 
 const MAX_WFD_SUBELEMENTS_BYTES: usize = 1024;
-
-fn signal_for(snapshot: &DeviceSnapshot) -> i16 {
-    let bssid = match &snapshot.station.state {
-        StationState::Connected {
-            bssid: Some(bssid), ..
-        } => Some(*bssid),
-        _ => None,
-    };
-    bssid
-        .and_then(|bssid| {
-            snapshot
-                .station
-                .visible
-                .iter()
-                .find(|bss| bss.bssid == bssid)
-                .map(|bss| bss.signal)
-        })
-        .unwrap_or(0)
-}
-
-fn bssid_for(state: &StationState) -> Option<MacAddress> {
-    match state {
-        StationState::Connected { bssid, .. } => *bssid,
-        _ => None,
-    }
-}
 
 pub(crate) async fn export(shared: &Shared, snapshot: DeviceSnapshot) -> zbus::Result<()> {
     let path = device_path(&snapshot.name);
@@ -202,7 +176,7 @@ pub(crate) async fn update(shared: &Shared, snapshot: DeviceSnapshot) -> zbus::R
     if old.l3.online != new.l3.online {
         guard.online_state_changed(emitter).await?;
     }
-    if signal_for(&old) != signal_for(new) {
+    if old.station.signal != new.station.signal {
         guard.signal_changed(emitter).await?;
     }
     if old.station.scanning != new.station.scanning {
@@ -213,7 +187,6 @@ pub(crate) async fn update(shared: &Shared, snapshot: DeviceSnapshot) -> zbus::R
         guard.last_failure_detail_changed(emitter).await?;
     }
     if old.station.autoconnect_held != new.station.autoconnect_held {
-        guard.autoconnect_held_changed(emitter).await?;
         guard.autoconnect_enabled_changed(emitter).await?;
     }
     if old.station.needs_secrets != new.station.needs_secrets {
@@ -222,10 +195,10 @@ pub(crate) async fn update(shared: &Shared, snapshot: DeviceSnapshot) -> zbus::R
     if old.scan_results != new.scan_results {
         Device::scan_results_changed(emitter).await?;
     }
-    if old.station.state.profile() != new.station.state.profile() {
+    if old.station.active_profile != new.station.active_profile {
         guard.active_profile_changed(emitter).await?;
     }
-    if bssid_for(&old.station.state) != bssid_for(&new.station.state) {
+    if old.station.bssid != new.station.bssid {
         guard.bssid_changed(emitter).await?;
     }
     if old.station.state != new.station.state {
@@ -268,7 +241,7 @@ fn root() -> OwnedObjectPath {
 
 #[zbus::interface(name = "com.hihusky.Kestrel.Device")]
 impl Device {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn interface(&self) -> String {
         self.snapshot.name.to_string()
     }
@@ -300,7 +273,7 @@ impl Device {
     /// `reconnecting`, or `waiting`.
     #[zbus(property)]
     fn state(&self) -> String {
-        self.snapshot.station.state.as_str().to_owned()
+        self.snapshot.station.state.to_owned()
     }
 
     /// The profile in use, or `/`.
@@ -308,19 +281,17 @@ impl Device {
     fn active_profile(&self) -> OwnedObjectPath {
         self.snapshot
             .station
-            .state
-            .profile()
+            .active_profile
             .map_or_else(root, profile_path)
     }
 
     #[zbus(property)]
     fn bssid(&self) -> String {
-        match &self.snapshot.station.state {
-            StationState::Connected {
-                bssid: Some(bssid), ..
-            } => bssid.to_string(),
-            _ => String::new(),
-        }
+        self.snapshot
+            .station
+            .bssid
+            .map(|bssid| bssid.to_string())
+            .unwrap_or_default()
     }
 
     /// Centre frequency in MHz of the current BSS, or 0 when unknown.
@@ -403,7 +374,7 @@ impl Device {
     /// Signal strength in dBm, or 0 when the current BSS is unknown.
     #[zbus(property)]
     fn signal(&self) -> i16 {
-        signal_for(&self.snapshot)
+        self.snapshot.station.signal.unwrap_or(0)
     }
 
     /// Whether autoconnect is enabled (not held by a user disconnect or
@@ -433,12 +404,6 @@ impl Device {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default()
-    }
-
-    /// True after a user disconnect, until the next explicit connect.
-    #[zbus(property)]
-    fn autoconnect_held(&self) -> bool {
-        self.snapshot.station.autoconnect_held
     }
 
     #[zbus(property)]
@@ -660,9 +625,9 @@ impl P2p {
         Ok(session_path(id))
     }
 
-    /// Re-establishes or invites a peer into a saved persistent P2P group.
-    /// Pass empty `peer` for autonomous GO or group-wide invite, and `0`
-    /// for automatic channel selection.
+    /// Invites a peer into a saved persistent P2P group without WPS.
+    /// Pass empty `peer` to use the group's saved `P2pGroup.Peer` address,
+    /// and `0` for automatic channel selection.
     async fn connect_persistent(
         &self,
         #[zbus(header)] header: Header<'_>,

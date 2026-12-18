@@ -20,9 +20,9 @@ D-Bus `Device.State` strings: `disabled`, `idle`, `associating`, `configuring-l3
 - **Autoconnect ranking**: Candidates are ranked deterministically by profile `priority`, then visible before hidden, then security strength, then signal strength, then recency (`last_connected`).
 - **Wrong passphrase (`auth-failed`)**: Marks the profile `needs-secrets` and prompts the registered agent once; there is no blind retry loop.
 - **Transient failures**: Back off exponentially. After three consecutive failures, the profile enters cooldown and the next candidate is tried. See [Stable Failure Codes](failures-and-errors.md#1-stable-failure-codes-failurereason).
-- **User disconnect**: Sets `AutoconnectHeld = true` (`AutoconnectEnabled = false`) until an explicit `Connect` or `SetAutoconnect(true)`.
+- **User disconnect**: Sets `AutoconnectEnabled = false` until an explicit `Connect` or `SetAutoconnect(true)`.
 - **Roaming grace**: When a connected link drops, `[timeouts].link_grace` lets the L2 backend roam to another BSS before Kestrel releases L3.
-- **Suspend / rfkill**: System suspend (`PrepareForSleep(true)`) or hardware rfkill transitions active stations into `Disabled` while preserving `AutoconnectHeld`. Resume clears pre-sleep cooldowns and stale scan caches, triggering an immediate scan and autoconnect.
+- **Suspend / rfkill**: System suspend (`PrepareForSleep(true)`) or hardware rfkill transitions active stations into `Disabled` while preserving `AutoconnectEnabled`. Resume clears pre-sleep cooldowns and stale scan caches, triggering an immediate scan and autoconnect.
 
 ---
 
@@ -54,7 +54,7 @@ Stopped ─Start→ Starting ─ApStarted→ ConfiguringL3 ─L3Ready→ Active
 D-Bus `Hotspot.State` strings: `stopped`, `starting`, `configuring-l3`, `active`.
 
 - **SoftAP ownership**: `Starting` holds `Ap`; `ConfiguringL3` adds `L3Binding`. Both are released in reverse order on every exit, so a failed L3 bind always stops the AP again.
-- **Station handover**: While a hotspot is starting or active, the station machine on the same device is held in `Disabled` with `AutoconnectHeld` preserved; stopping the hotspot restores the previous station state and re-runs autoconnect.
+- **Station handover**: While a hotspot is starting or active, the station machine on the same device is held in `Disabled` with `AutoconnectEnabled` preserved; stopping the hotspot restores the previous station state and re-runs autoconnect.
 - **P2P exclusion**: An active P2P session and a hotspot are mutually exclusive on one device (`Busy`); incoming persistent-group invitations are rejected the same way.
 - **L3**: Binds `SharedSubnet { emit_router: true, masquerade: true }`, delegating DHCP serving, router advertisement, and IPv4 NAT masquerading to `systemd-networkd`.
 

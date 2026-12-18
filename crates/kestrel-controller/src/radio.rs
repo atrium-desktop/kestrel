@@ -43,9 +43,9 @@ use crate::l3;
 use crate::p2p::{self, SessionExecContext, SessionJob};
 use crate::snapshot::{
     ControllerEvent, DeviceSnapshot, HotspotStatusSnapshot, RadioSnapshot, ScanEntry,
-    SessionSnapshot,
+    SessionSnapshot, StationStatusSnapshot,
 };
-use crate::station::{self, HistoryJob, StationExecContext, StationJob};
+use crate::station::{self, MarkConnectedJob, StationExecContext, StationJob};
 use crate::subnet::SubnetAllocator;
 
 type Reply<T> = oneshot::Sender<Result<T, ControllerError>>;
@@ -72,7 +72,6 @@ pub(crate) enum Request {
     SetSuspended(bool, oneshot::Sender<()>),
     OnlineState(oneshot::Sender<OnlineState>),
     DefaultDevice(oneshot::Sender<Option<InterfaceName>>),
-    ConfiguredDefaultDevice(oneshot::Sender<Option<InterfaceName>>),
     P2pFind(InterfaceName, Duration, Reply<()>),
     P2pStopFind(InterfaceName, Reply<()>),
     P2pSetWfdSubelements(InterfaceName, Option<Vec<u8>>, Reply<()>),
@@ -284,7 +283,7 @@ impl Controller {
                 let _ = reply.send(());
             },
         );
-        let history_exec = Executor::spawn(catalog.clone(), station::execute_history_job);
+        let connected_exec = Executor::spawn(catalog.clone(), station::execute_mark_connected);
 
         let mut coordinator = RadioCoordinator {
             config,
@@ -296,7 +295,7 @@ impl Controller {
             device_ctx,
             session_ctx,
             state_exec: Some(state_exec),
-            history_exec: Some(history_exec),
+            connected_exec: Some(connected_exec),
             tx: tx.clone(),
             events: events.clone(),
             devices: BTreeMap::new(),
@@ -392,7 +391,7 @@ struct RadioCoordinator {
     device_ctx: DeviceExecContext,
     session_ctx: SessionExecContext,
     state_exec: Option<Executor<(bool, oneshot::Sender<()>)>>,
-    history_exec: Option<Executor<HistoryJob>>,
+    connected_exec: Option<Executor<MarkConnectedJob>>,
     tx: mpsc::UnboundedSender<Msg>,
     events: broadcast::Sender<ControllerEvent>,
     devices: BTreeMap<InterfaceName, Device>,
@@ -505,43 +504,11 @@ impl RadioCoordinator {
             wireless_hardware_enabled: self.hardware_enabled,
             online_state: self.online_state(),
             default_device: self.default_device(),
-            configured_default_device: self.configured_default_device(),
         }
-    }
-
-    fn configured_default_device(&self) -> Option<InterfaceName> {
-        self.config.default_device.clone()
     }
 
     fn default_device(&self) -> Option<InterfaceName> {
-        if let Some(configured) = &self.config.default_device
-            && self.devices.contains_key(configured)
-        {
-            return Some(configured.clone());
-        }
-        self.devices
-            .iter()
-            .max_by(|(name_a, dev_a), (name_b, dev_b)| {
-                Self::device_rank(dev_a)
-                    .cmp(&Self::device_rank(dev_b))
-                    .then_with(|| name_b.cmp(name_a))
-            })
-            .map(|(name, _)| name.clone())
-    }
-
-    fn device_rank(device: &Device) -> (u8, OnlineState, bool) {
-        let (activity, online) = match device.station.state() {
-            StationState::Connected { .. } => (4, device.l3.online),
-            StationState::Reconnecting { .. }
-            | StationState::ConfiguringL3 { .. }
-            | StationState::Associating { .. } => (3, OnlineState::Offline),
-            _ if device.hotspot.state().is_active_or_starting() || device.session.is_some() => {
-                (2, OnlineState::Offline)
-            }
-            StationState::Waiting { .. } => (1, OnlineState::Offline),
-            StationState::Idle | StationState::Disabled => (0, OnlineState::Offline),
-        };
-        (activity, online, device.info.capabilities.station)
+        self.config.default_device.clone()
     }
 
     fn device_snapshot(&self, device: &Device) -> DeviceSnapshot {
@@ -575,6 +542,17 @@ impl RadioCoordinator {
         } else {
             None
         };
+        let bssid = match &station.state {
+            StationState::Connected { bssid, .. } => *bssid,
+            _ => None,
+        };
+        let signal = bssid.and_then(|bssid| {
+            station
+                .visible
+                .iter()
+                .find(|bss| bss.bssid == bssid)
+                .map(|bss| bss.signal)
+        });
         let scan_results = station
             .visible
             .iter()
@@ -583,6 +561,16 @@ impl RadioCoordinator {
                 profile: policy::matching_profile(profiles.iter(), bss),
             })
             .collect();
+        let station = StationStatusSnapshot {
+            state: station.state.as_str(),
+            active_profile: station.state.profile(),
+            bssid,
+            signal,
+            scanning: station.scanning,
+            last_failure: station.last_failure,
+            autoconnect_held: station.autoconnect_held,
+            needs_secrets: station.needs_secrets,
+        };
         let hotspot_active = hs.state.is_active_or_starting();
         let hotspot = HotspotStatusSnapshot {
             state: hs.state.as_str(),
@@ -741,12 +729,7 @@ impl RadioCoordinator {
             if after_snap != before_snap {
                 self.emit(ControllerEvent::DeviceChanged(after_snap));
             }
-            if let Some(job) =
-                station::plan_transition(&self.catalog, name, &before, &after, unix_now())
-                && let Some(exec) = &self.history_exec
-            {
-                exec.submit(job);
-            }
+            station::log_transition(&self.catalog, name, &before, &after);
         }
     }
 
@@ -754,11 +737,12 @@ impl RadioCoordinator {
         match command {
             StationCommand::RequestSecrets { profile } => self.request_secrets(device, profile),
             StationCommand::RecordConnected { profile } => {
-                if let Some(job) =
-                    station::plan_connected(&self.catalog, device, profile, unix_now())
-                    && let Some(exec) = &self.history_exec
-                {
-                    exec.submit(job);
+                station::log_connected(&self.catalog, device, profile);
+                if let Some(exec) = &self.connected_exec {
+                    exec.submit(MarkConnectedJob {
+                        id: profile,
+                        at: unix_now(),
+                    });
                 }
             }
             other => {
@@ -1568,7 +1552,6 @@ impl RadioCoordinator {
             | Request::SetSuspended(..)
             | Request::OnlineState(..)
             | Request::DefaultDevice(..)
-            | Request::ConfiguredDefaultDevice(..)
             | Request::SetAgent(..) => self.on_radio_request(request),
             other => self.on_p2p_request(other),
         }
@@ -1691,9 +1674,6 @@ impl RadioCoordinator {
             }
             Request::DefaultDevice(reply) => {
                 let _ = reply.send(self.default_device());
-            }
-            Request::ConfiguredDefaultDevice(reply) => {
-                let _ = reply.send(self.configured_default_device());
             }
             Request::SetAgent(agent, reply) => {
                 tracing::info!(registered = agent.is_some(), "agent changed");
@@ -1946,7 +1926,7 @@ impl RadioCoordinator {
         if let Some(exec) = self.state_exec.take() {
             self.retired.push(exec.retire());
         }
-        if let Some(exec) = self.history_exec.take() {
+        if let Some(exec) = self.connected_exec.take() {
             self.retired.push(exec.retire());
         }
         let mut tasks = std::mem::take(&mut self.retired);

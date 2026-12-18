@@ -11,8 +11,7 @@ to drive them: a desktop shell, a settings panel, a casting service, a CLI.
   providers, and networkd is one L3 provider behind a port. Each daemon is a
   stateless executor.
 - It **owns its state**: saved networks, priorities, autoconnect policy,
-  credentials (encrypted at rest with `systemd-creds`), and a bounded
-  connection history.
+  and credentials (encrypted at rest with `systemd-creds`).
 - It **orchestrates Wi-Fi Direct** end to end: discovery, WPS, GO
   negotiation or an autonomous group, and then L3 by the negotiated role.
   As Group Owner it serves a subnet with a DHCP server; as client it runs a
@@ -37,8 +36,8 @@ systemd-networkd. Real-radio validation is the open gate: see
 |---|---|
 | `kestrel-model` | Validated value types: SSIDs, profiles, secrets (zeroized, redacted), P2P types, certificates, enterprise EAP, hotspot, failure codes. No I/O. |
 | `kestrel-machines` | Pure sans-IO state machines (station + candidate policy, P2P session, hotspot). No async, no I/O. |
-| `kestrel-ports` | Southbound and northbound traits: `WlanProvider`, `P2pProvider`, `ApProvider`, `L3Provider`, `Agent`, `ProfileRepository`, `SecretStore`, `CertStore`, `P2pGroupStore`, `HistoryStore`, `StateStore`. |
-| `kestrel-catalog` | Persisted profile, credential, certificate, persistent P2P group, and history catalog with referential integrity and events. |
+| `kestrel-ports` | Southbound and northbound traits: `WlanProvider`, `P2pProvider`, `ApProvider`, `L3Provider`, `Agent`, `ProfileRepository`, `SecretStore`, `CertStore`, `P2pGroupStore`, `StateStore`. |
+| `kestrel-catalog` | Persisted profile, credential, certificate, and persistent P2P group catalog with referential integrity and events. |
 | `kestrel-controller` | Live radio controller: drives `kestrel-machines` against ports and catalog, allocates shared L3 subnets, runs per-entity FIFO executors, and sweeps leftovers at start and stop. |
 | `kestrel-store` | Profile, certificate, and persistent-group directories (atomic, 0600) and the `systemd-creds` secret store. |
 | `kestrel-wlan-wpa` | `wpa_supplicant` adapter (station, P2P, SoftAP, 802.1X blobs; signal-driven), plus a fake for tests. |
@@ -115,51 +114,43 @@ sandbox.
 ```sh
 kestrel status
 kestrel status wlp0s20f3               # detailed view for one device (supports -w/--watch)
-kestrel wifi scan                      # auto-selects the unique wireless device (or -d <iface>)
+kestrel scan                           # auto-selects the unique wireless device (or -d <iface>)
 
-# Connect to a saved profile or join a new SSID: scans, infers security, prompts
-# for the passphrase, saves/updates the profile, connects, and waits for an IP.
-kestrel wifi connect home
+# Connect to a saved network or join a new SSID: scans, infers security, prompts
+# for the passphrase, saves/updates the network, connects, and waits for an IP.
+kestrel connect home
 
-# Autoconnect state, radio toggle, and station connection history.
-kestrel wifi autoconnect off
-kestrel wifi autoconnect on
-kestrel wifi history
-kestrel radio off
-kestrel radio on
-kestrel profile delete home
+# Disconnect (disables autoconnect), resume autoconnect, forget, or toggle wireless.
+kestrel disconnect
+kestrel connect                        # resume autoconnect
+kestrel forget home
+kestrel off
+kestrel on
 
-kestrel agent                          # answer prompts in this terminal
-kestrel p2p peer find
-kestrel p2p connect 02:11:22:33:44:55 --go-intent 15
-kestrel p2p start-group -f 2412        # autonomous GO (waits for ready by default)
-kestrel p2p connect 02:11:22:33:44:55 --persistent
-kestrel p2p group list                 # saved groups, reconnect without WPS
-kestrel p2p reconnect <group> --peer 02:11:22:33:44:55
-kestrel p2p session list
+# Manage saved networks (including static IP/DNS and 802.1X enterprise with auto-imported PEM certs).
+kestrel network list
+kestrel network show home
+kestrel network add CorpWiFi --security wpa-enterprise --eap peap \
+    --identity alice@corp.example --ca-cert ./corp-ca.pem --ask-secret
 
-kestrel hotspot start kestrel-ap       # SoftAP; station hands over (waits until active)
-kestrel hotspot status
-kestrel hotspot stop
-
-kestrel certificate add ./corp-ca.pem --name "Corp CA"   # alias: `kestrel cert`
-kestrel certificate list
-kestrel completions zsh                # bash | zsh | fish | elvish | powershell
+# SoftAP hotspot: station hands over and resumes when turned off.
+kestrel hotspot on kestrel-ap
+kestrel hotspot
+kestrel hotspot off
 ```
 
 Single-device commands auto-select the unique capable wireless interface; on
 multi-radio hosts pass `-d <iface>`, set `KESTREL_DEVICE`, or configure
-`[wireless].default_device` in `/etc/kestrel/kestrel.toml`. An autonomous
-P2P group arms WPS push-button for one client; close it and start a new group
-for another.
+`[wireless].default_device` in `/etc/kestrel/kestrel.toml`.
 
-State-transition commands (`wifi connect`, `wifi disconnect`, `hotspot start`,
-`hotspot stop`, `p2p connect`, `p2p start-group`, `p2p reconnect`) wait for
-the terminal state by default; pass `--no-wait` for asynchronous scripts.
-`--json` is supported across `status`, `radio`, `monitor` (NDJSON), `wifi`,
-`profile`, `certificate`, `p2p`, and `hotspot` subcommands. Secrets and WPS
-PINs are read from a no-echo prompt or from stdin (`--secret-stdin`,
-`--pin-stdin`, `--private-key-password-stdin`), never from argv.
+State-transition commands (`connect`, `disconnect`, `hotspot on`, `hotspot off`)
+wait for the terminal state by default; pass `--no-wait` for asynchronous scripts.
+`--json` is supported across all commands. Secrets are read from a no-echo prompt
+or from stdin (`--secret-stdin`, `--private-key-password-stdin`), never from argv.
+Shell completions (`bash`, `zsh`, `fish`) are generated at build time and installed
+by `make install`. Wi-Fi Direct / P2P, certificate store management, and interactive
+agent registration are exposed on D-Bus (`com.hihusky.Kestrel`) for desktop shells
+and casting services.
 `kestrel-daemon` logs to stderr: plain lines under systemd (the journal
 stamps them), coloured on a terminal. `KESTREL_LOG` sets the filter (default
 `info`).

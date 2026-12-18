@@ -1,142 +1,37 @@
 # Wi-Fi Direct (P2P) and Miracast
 
-Kestrel orchestrates Wi-Fi Direct (P2P) end to end: peer discovery, WPS provisioning, Group Owner (GO) negotiation or autonomous GO creation, persistent groups for WPS-free reconnection, and role-appropriate L3 configuration via `systemd-networkd`.
+Kestrel orchestrates Wi-Fi Direct (P2P) end to end over D-Bus: peer discovery, WPS provisioning, Group Owner (GO) negotiation or autonomous GO creation, persistent groups for WPS-free reconnection, and role-appropriate L3 configuration via `systemd-networkd`.
 
-> **Backend requirement:** Wi-Fi Direct requires the **`wpa_supplicant`** backend on a P2P-capable adapter (`p2p` in `Device.Capabilities`). `iwd` does not provide P2P. A P2P session and a SoftAP hotspot cannot run concurrently on the same device (`Busy`).
+> **Interface boundary:** Wi-Fi Direct / Miracast is a D-Bus control-plane API (`com.hihusky.Kestrel.P2P`, `com.hihusky.Kestrel.Session`, `com.hihusky.Kestrel.P2pGroup`) intended for desktop shells and casting services rather than the human `kestrel` CLI. See [D-Bus API Reference](../dbus-api.md) for the complete wire contract.
 >
-> When only one P2P-capable device exists, `kestrel` selects it automatically; otherwise pass `-d <iface>`, export `KESTREL_DEVICE`, or configure `[wireless].default_device` in `/etc/kestrel/kestrel.toml`.
+> **Backend requirement:** Wi-Fi Direct requires the **`wpa_supplicant`** backend on a P2P-capable adapter (`p2p` in `Device.Capabilities`). `iwd` does not provide P2P. A P2P session and a SoftAP hotspot cannot run concurrently on the same device (`Busy`).
 
 ---
 
-## 1. Run an Agent for Incoming Requests and PIN Display
+## 1. Agent for Incoming Requests and PIN Display
 
-If a peer initiates a connection to you, or if you connect using `--wps display` (showing a generated PIN), run `kestrel agent` in a terminal so Kestrel can deliver prompts and PINs:
-
-```sh
-kestrel agent
-```
-
-See [Scripting, Agents, and Polkit](scripting-and-agents.md#3-interactive-agent-kestrel-agent) for details.
+If a peer initiates a connection to you, or if a consumer connects using WPS `display` (showing a generated PIN), register an agent via `Manager.RegisterAgent(path)` implementing `com.hihusky.Kestrel.Agent` (`AuthorizePeer`, `DisplayPin`).
 
 ---
 
-## 2. Discover and List Peers
+## 2. Discover Peers and Advertise WFD Subelements
 
-Actively discover nearby P2P peers (default timeout `30` seconds; range `1..=600` over D-Bus):
-
-```sh
-kestrel p2p peer find -t 30
-```
-
-List currently known peers and any advertised Wi-Fi Display (WFD) subelements without starting a new discovery:
-
-```sh
-kestrel p2p peer list
-```
+- Call `P2P.Find(timeout_seconds)` (`1..=600`) to start active discovery; listen for `P2P.PeerFound` / `P2P.PeerLost` or query `P2P.GetPeers()`.
+- For Miracast / Wi-Fi Display (WFD), call `P2P.SetWfdSubelements(bytes)` (max 1024 bytes; pass empty bytes to clear) to advertise WFD IEs during discovery and group formation.
 
 ---
 
-## 3. Connect to a Peer (GO Negotiation)
+## 3. Connect, Start Autonomous Groups, and Persist Groups
 
-Connect by P2P device MAC address. Set `--go-intent` (`0..=15`; higher prefers becoming Group Owner, default `7` from `[p2p].go_intent`). `p2p connect` waits until the session reaches `ready` by default (pass `--no-wait` to return immediately with the session ID):
-
-```sh
-# Prefer becoming Group Owner, WPS push-button (PBC), wait until ready
-kestrel p2p connect 02:11:22:33:44:55 --go-intent 15
-```
-
-WPS provisioning options:
-
-- **`--wps pbc`** (default): push-button configuration.
-- **`--wps keypad`**: prompt on the terminal (no echo) for a PIN displayed by the peer.
-- **`--pin-stdin`**: read the peer's PIN from the first line of standard input (implies `--wps keypad`; PINs never pass in `argv`).
-- **`--wps display`**: generate a PIN and deliver it to the registered agent (`kestrel agent`).
-
-Tune the wait deadline with `-t, --timeout <SECONDS>` (default `60`).
-
-Once the group forms, Kestrel configures L3 automatically by role:
-
-- **As `group-owner`**: allocates a `/24` from `[p2p].subnet_pool`, assigns `.1` to the `p2p-*` group interface, and starts `systemd-networkd`'s DHCP server (without advertising a default route).
-- **As `client`**: runs an anonymous DHCP client (RFC 7844) on the group interface that does not affect host `OnlineState`.
+- **GO negotiation:** `P2P.Connect(peer_mac, wps_method, pin, go_intent, persistent) -> session_path` (`wps_method`: `"pbc"`, `"keypad"`, or `"display"`; `go_intent`: `0..=15`, or `255` for the configured default).
+- **Autonomous Group Owner:** `P2P.StartGroup(frequency_mhz, persistent) -> session_path`. Starts a GO without negotiation, configures the `/24` shared subnet and DHCP server via `systemd-networkd`, and arms WPS PBC for one joining client.
+- **Role-based L3:**
+  - As `group-owner`: allocates a `/24` from `[p2p].subnet_pool`, assigns `.1` to `p2p-*`, and starts `systemd-networkd`'s DHCP server without advertising a default route.
+  - As `client`: runs an anonymous DHCP client (RFC 7844) on `p2p-*` that does not affect host `OnlineState`.
+- **Persistent groups (no WPS):** passing `persistent = true` seals the negotiated PSK with `systemd-creds` (`secrets/p2p-<uuid>.cred`) and exports `/com/hihusky/Kestrel/P2pGroup/<id>`. Reconnect later via `P2P.ConnectPersistent(group_path, peer_mac, frequency)` or `P2P.StartPersistentGroup(group_path, frequency)`, or remove via `P2pGroup.Delete()`.
 
 ---
 
-## 4. Start an Autonomous Group (GO)
+## 4. Session Lifecycle
 
-Start a group directly as Group Owner without peer GO negotiation:
-
-```sh
-kestrel p2p start-group -f 2412
-```
-
-When an autonomous group starts:
-
-- Kestrel configures the `/24` shared subnet and DHCP server via `systemd-networkd`.
-- Kestrel arms WPS push-button on the group interface for **one** joining client. Close the session and start a new group to pair another client.
-
----
-
-## 5. Save and Reconnect Persistent Groups (No WPS)
-
-Pass `--persistent` to `p2p connect` or `p2p start-group` to save the group once formed:
-
-```sh
-kestrel p2p connect 02:11:22:33:44:55 --go-intent 15 --persistent
-kestrel p2p start-group -f 2412 --persistent
-```
-
-Kestrel seals the group PSK with `systemd-creds` (`secrets/p2p-<uuid>.cred`) and saves the group metadata (`SSID`, role, GO address, peer) under `/var/lib/kestrel/p2p-groups/`. `wpa_supplicant`'s internal persistent-group table is cleared at startup and shutdown so Kestrel's store remains the sole source of truth.
-
-List, inspect, reconnect without WPS, or delete saved groups (accepts UUID, 8+ char prefix, name, or SSID):
-
-```sh
-kestrel p2p group list
-kestrel p2p group show <group>
-
-# Restart the saved group autonomously as Group Owner
-kestrel p2p reconnect <group>
-
-# Invite a specific peer into the saved group without WPS
-kestrel p2p reconnect <group> --peer 02:11:22:33:44:55
-
-# Delete a saved group and its sealed PSK
-kestrel p2p group delete <group> -y
-```
-
----
-
-## 6. Inspect and Close Active Sessions
-
-List or inspect active P2P sessions (including numeric `ID`, `device`, `role`, `group_interface`, and `peer_ip`):
-
-```sh
-kestrel p2p session list
-kestrel p2p session show 1
-kestrel --json p2p session list
-```
-
-Close a session by its numeric session ID (for example `1`) or full D-Bus object path (`/com/hihusky/Kestrel/Session/1`):
-
-```sh
-kestrel p2p session close 1
-```
-
-Closing releases L3 first, then removes the `p2p-*` group interface. Station Wi-Fi connections on the same device remain intact if the wireless driver supports concurrent station + P2P operation.
-
----
-
-## 7. Miracast / Wi-Fi Display (WFD)
-
-Advertise WFD subelements on a wireless device during discovery and group formation (even-length hex string; `:`, `-`, and spaces are ignored; maximum 1024 bytes):
-
-```sh
-kestrel p2p wfd set 000600101c440032
-```
-
-Stop advertising WFD subelements:
-
-```sh
-kestrel p2p wfd clear
-```
-
-Casting consumers read peer WFD subelements from `kestrel --json p2p peer list` (or `P2P.GetPeers()` / `PeerFound` over D-Bus) and connect their RTSP/streaming stack to `PeerIp` once `Session.State` reaches `ready`.
+Observe `Session.State`, `Role`, `GroupInterface`, and `PeerIp` on `/com/hihusky/Kestrel/Session/<id>`. Casting consumers connect their RTSP/streaming stack to `PeerIp` once `State == "ready"`. Call `Session.Close()` to release L3 and remove the `p2p-*` group interface cleanly.

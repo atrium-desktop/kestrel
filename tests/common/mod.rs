@@ -16,10 +16,9 @@ use kestrel_api::{Action, AllowAll, ApiError, Authorizer, Server};
 use kestrel_catalog::{Catalog, CatalogStores};
 use kestrel_controller::{Controller, ControllerConfig, ControllerPorts};
 use kestrel_model::{Bss, MacAddress, Security, Ssid};
-use kestrel_store::{CertDirectory, HistoryFile, P2pGroupDirectory, ProfileDirectory, StateFile};
+use kestrel_store::{CertDirectory, P2pGroupDirectory, ProfileDirectory, StateFile};
 use kestrel_testkit::{
-    FakeL3, FakeWlan, MemoryCerts, MemoryHistory, MemoryP2pGroups, MemoryProfiles, MemorySecrets,
-    MemoryState,
+    FakeL3, FakeWlan, MemoryCerts, MemoryP2pGroups, MemoryProfiles, MemorySecrets, MemoryState,
 };
 use tempfile::TempDir;
 
@@ -106,7 +105,7 @@ impl TestEnv {
         Self::start_with_authorizer(Arc::new(AllowAll), false).await
     }
 
-    /// Starts an environment backed by real disk stores (`ProfileDirectory`, `HistoryFile`,
+    /// Starts an environment backed by real disk stores (`ProfileDirectory`,
     /// `StateFile`) in a fresh temporary directory.
     pub async fn start_disk() -> Self {
         Self::start_with_authorizer(Arc::new(AllowAll), true).await
@@ -143,14 +142,12 @@ impl TestEnv {
         let (dir, stores, ports) = if disk_stores {
             let dir = tempfile::tempdir().expect("tempdir");
             let profiles = ProfileDirectory::new(dir.path().join("profiles"));
-            let history = HistoryFile::new(dir.path().join("history.jsonl"));
             let state = StateFile::new(dir.path().join("state.toml"));
             let stores = CatalogStores {
                 profiles: Arc::new(profiles),
                 secrets: Arc::new(MemorySecrets::default()),
                 certs: Arc::new(CertDirectory::new(dir.path().join("certs"))),
                 p2p_groups: Arc::new(P2pGroupDirectory::new(dir.path().join("p2p-groups"))),
-                history: Arc::new(history),
             };
             let ports = ControllerPorts {
                 wlan: Arc::new(wlan.clone()),
@@ -164,7 +161,6 @@ impl TestEnv {
                 secrets: Arc::new(MemorySecrets::default()),
                 certs: Arc::new(MemoryCerts::default()),
                 p2p_groups: Arc::new(MemoryP2pGroups::default()),
-                history: Arc::new(MemoryHistory::default()),
             };
             let ports = ControllerPorts {
                 wlan: Arc::new(wlan.clone()),

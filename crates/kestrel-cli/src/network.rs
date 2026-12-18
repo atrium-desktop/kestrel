@@ -1,36 +1,29 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-//! `kestrel profile`: saved Wi-Fi profile management.
+//! `kestrel network` and `kestrel forget`: saved Wi-Fi network management.
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
 
-use clap::{Args, Subcommand, ValueEnum};
 use kestrel_api::client::{Client, ProfileProxy};
 use kestrel_api::{ProfileSettings, SecretBundle};
 use kestrel_model::{EapMethod, ProfileSecurity};
 use serde_json::{Value, json};
-use zbus::{OwnedVariant, Variant};
+use zbus::{OwnedObjectPath, Variant};
 use zeroize::Zeroizing;
 
+use crate::cli::{
+    EapMode, Ipv6ModeArg, L3Mode, Network, NetworkAddArgs, NetworkEditArgs, Phase2Mode,
+    SecurityMode,
+};
 use crate::common::{
     CliError, CliResult, confirm_delete, dash_if_empty, format_age, print, print_table,
-    profile_autoconnect, prompt_optional, prompt_secret, read_bounded_file, resolve_certificate,
-    resolve_profile, setting_bool, setting_i32, setting_string, short_id, stdin_secret,
-    stdin_secret_labeled,
+    profile_autoconnect, prompt_optional, prompt_secret, put_setting, read_bounded_file,
+    resolve_or_import_certificate, resolve_profile, setting_bool, setting_i32, setting_string,
+    short_id, stdin_secret, stdin_secret_labeled,
 };
 
 const MAX_PRIVATE_KEY_BYTES: usize = 256 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum SecurityMode {
-    Open,
-    Owe,
-    WpaPersonal,
-    Wpa3Personal,
-    WpaEnterprise,
-    Wpa3Enterprise,
-}
 
 impl SecurityMode {
     pub(crate) const fn as_str(self) -> &'static str {
@@ -56,13 +49,6 @@ impl SecurityMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum L3Mode {
-    Dhcp,
-    Static,
-    Unmanaged,
-}
-
 impl L3Mode {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -73,12 +59,6 @@ impl L3Mode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Ipv6ModeArg {
-    Auto,
-    Disabled,
-}
-
 impl Ipv6ModeArg {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -86,14 +66,6 @@ impl Ipv6ModeArg {
             Self::Disabled => "disabled",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum EapMode {
-    Tls,
-    Peap,
-    Ttls,
-    Pwd,
 }
 
 impl EapMode {
@@ -116,15 +88,6 @@ impl EapMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Phase2Mode {
-    Mschapv2,
-    Pap,
-    Chap,
-    Mschap,
-    Gtc,
-}
-
 impl Phase2Mode {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -137,326 +100,21 @@ impl Phase2Mode {
     }
 }
 
-#[derive(Debug, Subcommand)]
-#[allow(clippy::large_enum_variant)]
-pub(crate) enum Profile {
-    /// List saved networks, highest priority first.
-    List,
-    /// Show one saved network.
-    Show {
-        /// Profile UUID, 8+ char prefix, name, or SSID.
-        profile: String,
-    },
-    /// Create a saved network profile.
-    Add(ProfileAddArgs),
-    /// Modify a saved network profile.
-    Edit(ProfileEditArgs),
-    /// Delete a saved network profile and its sealed secret.
-    Delete {
-        /// Profile UUID, 8+ char prefix, name, or SSID.
-        profile: String,
-        /// Do not ask for confirmation.
-        #[arg(short = 'y', long)]
-        yes: bool,
-    },
-}
-
-#[derive(Debug, Args)]
-#[allow(clippy::struct_excessive_bools)]
-pub(crate) struct ProfileAddArgs {
-    /// Network SSID (1-32 UTF-8 bytes).
-    pub(crate) ssid: String,
-    /// Security mode.
-    #[arg(long, value_enum)]
-    pub(crate) security: SecurityMode,
-
-    /// Human-readable label shown in listings.
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) name: Option<String>,
-    /// Autoconnect priority (higher wins; allows negative values).
-    #[arg(long, allow_hyphen_values = true, help_heading = "General Options")]
-    pub(crate) priority: Option<i32>,
-    /// Mark the network as hidden (non-broadcasting SSID).
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) hidden: bool,
-    /// Disable automatic connection to this profile.
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) no_autoconnect: bool,
-    /// Pin to a specific access point BSSID.
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) bssid: Option<String>,
-
-    /// Layer-3 address configuration mode.
-    #[arg(long, value_enum, help_heading = "L3 / IP Options")]
-    pub(crate) l3: Option<L3Mode>,
-    /// IPv6 mode (with `--l3 dhcp`).
-    #[arg(long, value_enum, help_heading = "L3 / IP Options")]
-    pub(crate) ipv6: Option<Ipv6ModeArg>,
-    /// Static CIDR address (repeatable, with `--l3 static`).
-    #[arg(long = "address", help_heading = "L3 / IP Options")]
-    pub(crate) addresses: Vec<String>,
-    /// Static IPv4 default gateway.
-    #[arg(long, help_heading = "L3 / IP Options")]
-    pub(crate) gateway4: Option<String>,
-    /// Static IPv6 default gateway.
-    #[arg(long, help_heading = "L3 / IP Options")]
-    pub(crate) gateway6: Option<String>,
-    /// Static DNS server IP (repeatable).
-    #[arg(long = "dns", help_heading = "L3 / IP Options")]
-    pub(crate) dns: Vec<String>,
-    /// Static DNS search domain (repeatable).
-    #[arg(long = "domain", help_heading = "L3 / IP Options")]
-    pub(crate) domains: Vec<String>,
-
-    /// 802.1X outer EAP method.
-    #[arg(long, value_enum, help_heading = "802.1X Enterprise Options")]
-    pub(crate) eap: Option<EapMode>,
-    /// 802.1X outer identity (usually `user` or `user@realm`).
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) identity: Option<String>,
-    /// Optional outer identity sent before inner authentication.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) anonymous_identity: Option<String>,
-    /// Inner authentication method for PEAP/TTLS.
-    #[arg(long, value_enum, help_heading = "802.1X Enterprise Options")]
-    pub(crate) phase2: Option<Phase2Mode>,
-    /// Imported CA certificate (id, prefix, or name).
-    #[arg(
-        long,
-        conflicts_with = "system_ca",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) ca_cert: Option<String>,
-    /// Trust the host system CA store.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) system_ca: bool,
-    /// Imported client certificate for EAP-TLS (id, prefix, or name).
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) client_cert: Option<String>,
-    /// Required RADIUS server certificate domain suffix.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) domain_suffix_match: Option<String>,
-    /// Accepted RADIUS `SubjectAltName` pattern (repeatable).
-    #[arg(long = "altsubject-match", help_heading = "802.1X Enterprise Options")]
-    pub(crate) altsubject_match: Vec<String>,
-
-    /// PEM private key file for EAP-TLS (read locally, sealed in daemon).
-    #[arg(long, help_heading = "Credentials")]
-    pub(crate) private_key_file: Option<String>,
-    /// Read the private key passphrase from the first line of stdin.
-    #[arg(
-        long,
-        requires = "private_key_file",
-        conflicts_with = "secret_stdin",
-        help_heading = "Credentials"
-    )]
-    pub(crate) private_key_password_stdin: bool,
-    /// Prompt for the passphrase on the terminal.
-    #[arg(long, help_heading = "Credentials")]
-    pub(crate) ask_secret: bool,
-    /// Read the passphrase from the first line of standard input.
-    #[arg(long, conflicts_with = "ask_secret", help_heading = "Credentials")]
-    pub(crate) secret_stdin: bool,
-}
-
-#[derive(Debug, Args)]
-#[allow(clippy::struct_excessive_bools)]
-pub(crate) struct ProfileEditArgs {
-    /// Profile UUID, 8+ char prefix, name, or SSID.
-    pub(crate) profile: String,
-
-    /// Change the network SSID.
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) ssid: Option<String>,
-    /// Change the security mode (clears any kept secret).
-    #[arg(long, value_enum, help_heading = "General Options")]
-    pub(crate) security: Option<SecurityMode>,
-    /// Change the human-readable label.
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) name: Option<String>,
-    /// Change autoconnect priority (higher wins; allows negative values).
-    #[arg(long, allow_hyphen_values = true, help_heading = "General Options")]
-    pub(crate) priority: Option<i32>,
-    /// Set whether the network is hidden (`true` or `false`).
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) hidden: Option<bool>,
-    /// Set whether autoconnect is enabled (`true` or `false`).
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) autoconnect: Option<bool>,
-    /// Pin to a specific access point BSSID.
-    #[arg(long, conflicts_with = "clear_bssid", help_heading = "General Options")]
-    pub(crate) bssid: Option<String>,
-    /// Clear the pinned BSSID.
-    #[arg(long, help_heading = "General Options")]
-    pub(crate) clear_bssid: bool,
-
-    /// Layer-3 address configuration mode.
-    #[arg(long, value_enum, help_heading = "L3 / IP Options")]
-    pub(crate) l3: Option<L3Mode>,
-    /// IPv6 mode (with `--l3 dhcp`).
-    #[arg(long, value_enum, help_heading = "L3 / IP Options")]
-    pub(crate) ipv6: Option<Ipv6ModeArg>,
-    /// Static CIDR address (repeatable, replaces existing list).
-    #[arg(long = "address", help_heading = "L3 / IP Options")]
-    pub(crate) addresses: Vec<String>,
-    /// Static IPv4 default gateway.
-    #[arg(
-        long,
-        conflicts_with = "clear_gateway4",
-        help_heading = "L3 / IP Options"
-    )]
-    pub(crate) gateway4: Option<String>,
-    /// Clear static IPv4 default gateway.
-    #[arg(long, help_heading = "L3 / IP Options")]
-    pub(crate) clear_gateway4: bool,
-    /// Static IPv6 default gateway.
-    #[arg(
-        long,
-        conflicts_with = "clear_gateway6",
-        help_heading = "L3 / IP Options"
-    )]
-    pub(crate) gateway6: Option<String>,
-    /// Clear static IPv6 default gateway.
-    #[arg(long, help_heading = "L3 / IP Options")]
-    pub(crate) clear_gateway6: bool,
-    /// Static DNS server IP (repeatable, replaces existing list).
-    #[arg(
-        long = "dns",
-        conflicts_with = "clear_dns",
-        help_heading = "L3 / IP Options"
-    )]
-    pub(crate) dns: Vec<String>,
-    /// Clear configured static DNS servers.
-    #[arg(long, help_heading = "L3 / IP Options")]
-    pub(crate) clear_dns: bool,
-    /// Static DNS search domain (repeatable, replaces existing list).
-    #[arg(
-        long = "domain",
-        conflicts_with = "clear_domains",
-        help_heading = "L3 / IP Options"
-    )]
-    pub(crate) domains: Vec<String>,
-    /// Clear configured static DNS search domains.
-    #[arg(long, help_heading = "L3 / IP Options")]
-    pub(crate) clear_domains: bool,
-
-    /// 802.1X outer EAP method (clears any kept secret when changed).
-    #[arg(long, value_enum, help_heading = "802.1X Enterprise Options")]
-    pub(crate) eap: Option<EapMode>,
-    /// 802.1X outer identity.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) identity: Option<String>,
-    /// Optional outer identity sent before inner authentication.
-    #[arg(
-        long,
-        conflicts_with = "clear_anonymous_identity",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) anonymous_identity: Option<String>,
-    /// Clear the anonymous identity.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) clear_anonymous_identity: bool,
-    /// Inner authentication method for PEAP/TTLS.
-    #[arg(
-        long,
-        value_enum,
-        conflicts_with = "clear_phase2",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) phase2: Option<Phase2Mode>,
-    /// Clear the phase2 inner authentication method.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) clear_phase2: bool,
-    /// Imported CA certificate (id, prefix, or name).
-    #[arg(
-        long,
-        conflicts_with = "clear_ca_cert",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) ca_cert: Option<String>,
-    /// Clear the imported CA certificate reference.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) clear_ca_cert: bool,
-    /// Trust the host system CA store (`true` or `false`).
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) system_ca: Option<bool>,
-    /// Imported client certificate for EAP-TLS (id, prefix, or name).
-    #[arg(
-        long,
-        conflicts_with = "clear_client_cert",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) client_cert: Option<String>,
-    /// Clear the imported client certificate reference.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) clear_client_cert: bool,
-    /// Required RADIUS server certificate domain suffix.
-    #[arg(
-        long,
-        conflicts_with = "clear_domain_suffix_match",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) domain_suffix_match: Option<String>,
-    /// Clear the RADIUS server domain suffix match.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) clear_domain_suffix_match: bool,
-    /// Accepted RADIUS `SubjectAltName` pattern (repeatable, replaces existing list).
-    #[arg(
-        long = "altsubject-match",
-        conflicts_with = "clear_altsubject_match",
-        help_heading = "802.1X Enterprise Options"
-    )]
-    pub(crate) altsubject_match: Vec<String>,
-    /// Clear configured RADIUS `SubjectAltName` match patterns.
-    #[arg(long, help_heading = "802.1X Enterprise Options")]
-    pub(crate) clear_altsubject_match: bool,
-
-    /// PEM private key file for EAP-TLS (read locally, sealed in daemon).
-    #[arg(long, help_heading = "Credentials")]
-    pub(crate) private_key_file: Option<String>,
-    /// Read the private key passphrase from the first line of stdin.
-    #[arg(
-        long,
-        requires = "private_key_file",
-        conflicts_with = "secret_stdin",
-        help_heading = "Credentials"
-    )]
-    pub(crate) private_key_password_stdin: bool,
-    /// Prompt for a new passphrase on the terminal.
-    #[arg(long, help_heading = "Credentials")]
-    pub(crate) ask_secret: bool,
-    /// Read a new passphrase from the first line of standard input.
-    #[arg(long, conflicts_with = "ask_secret", help_heading = "Credentials")]
-    pub(crate) secret_stdin: bool,
-    /// Remove the stored secret.
-    #[arg(
-        long,
-        conflicts_with_all = [
-            "ask_secret",
-            "secret_stdin",
-            "private_key_file",
-            "private_key_password_stdin",
-        ],
-        help_heading = "Credentials"
-    )]
-    pub(crate) clear_secret: bool,
-}
-
-pub(crate) async fn run(client: &Client, command: Profile, json: bool) -> CliResult<()> {
+pub(crate) async fn run(client: &Client, command: Network, json: bool) -> CliResult<()> {
     match command {
-        Profile::List => list(client, json).await,
-        Profile::Show { profile } => show(client, &profile, json).await,
-        Profile::Add(args) => add(client, args, json).await,
-        Profile::Edit(args) => edit(client, args, json).await,
-        Profile::Delete { profile, yes } => delete(client, &profile, yes, json).await,
+        Network::List => list(client, json).await,
+        Network::Show { network } => show(client, &network, json).await,
+        Network::Add(args) => add(client, args, json).await,
+        Network::Edit(args) => edit(client, args, json).await,
+        Network::Delete { network, yes } => forget(client, &network, yes, json).await,
     }
 }
 
-async fn delete(client: &Client, query: &str, yes: bool, json: bool) -> CliResult<()> {
+pub(crate) async fn forget(client: &Client, query: &str, yes: bool, json: bool) -> CliResult<()> {
     let path = resolve_profile(client, query).await?;
     let profile = client.profile(path).await?;
     let ssid = setting_string(&profile.settings().await?, "ssid");
-    if !confirm_delete(&format!("Delete profile {ssid:?}? [y/N] "), yes)? {
+    if !confirm_delete(&format!("Forget network {ssid:?}? [y/N] "), yes)? {
         print(
             json,
             &json!({"ssid": ssid, "deleted": false, "cancelled": true}),
@@ -466,7 +124,7 @@ async fn delete(client: &Client, query: &str, yes: bool, json: bool) -> CliResul
     }
     profile.delete().await?;
     print(json, &json!({"ssid": ssid, "deleted": true}), || {
-        println!("deleted profile {ssid:?}");
+        println!("forgot network {ssid:?}");
     });
     Ok(())
 }
@@ -524,7 +182,7 @@ async fn list(client: &Client, json: bool) -> CliResult<()> {
                 "SECRET",
             ],
             &table,
-            Some("No saved profiles."),
+            Some("No saved networks."),
         );
     });
     Ok(())
@@ -538,8 +196,7 @@ async fn show(client: &Client, query: &str, json: bool) -> CliResult<()> {
     Ok(())
 }
 
-async fn add(client: &Client, mut args: ProfileAddArgs, json: bool) -> CliResult<()> {
-    resolve_cert_slots(client, &mut args.ca_cert, &mut args.client_cert).await?;
+async fn add(client: &Client, mut args: NetworkAddArgs, json: bool) -> CliResult<()> {
     let security = args.security.to_profile_security();
     let eap = args.eap.map(EapMode::to_eap_method);
     let secrets = read_secrets(
@@ -552,19 +209,32 @@ async fn add(client: &Client, mut args: ProfileAddArgs, json: bool) -> CliResult
         security,
         eap,
     )?;
-    let path = client
-        .manager()
-        .await?
-        .add_profile(settings_from_add_args(&args), secrets)
-        .await?;
-    let id = client.profile(path).await?.id().await?;
-    print(json, &json!({"id": id}), || println!("{id}"));
-    Ok(())
+    let imported_certs =
+        resolve_cert_slots(client, &mut args.ca_cert, &mut args.client_cert).await?;
+    let result = async {
+        let path = client
+            .manager()
+            .await?
+            .add_profile(settings_from_add_args(&args), secrets)
+            .await?;
+        let id = client.profile(path).await?.id().await?;
+        Ok::<String, CliError>(id)
+    }
+    .await;
+    match result {
+        Ok(id) => {
+            print(json, &json!({"id": id}), || println!("{id}"));
+            Ok(())
+        }
+        Err(error) => {
+            rollback_imported_certs(client, &imported_certs).await;
+            Err(error)
+        }
+    }
 }
 
-async fn edit(client: &Client, mut args: ProfileEditArgs, json: bool) -> CliResult<()> {
-    resolve_cert_slots(client, &mut args.ca_cert, &mut args.client_cert).await?;
-    let path = resolve_profile(client, &args.profile).await?;
+async fn edit(client: &Client, mut args: NetworkEditArgs, json: bool) -> CliResult<()> {
+    let path = resolve_profile(client, &args.network).await?;
     let proxy = client.profile(path).await?;
     let existing_settings = proxy.settings().await?;
     let effective_security = match args.security {
@@ -614,11 +284,17 @@ async fn edit(client: &Client, mut args: ProfileEditArgs, json: bool) -> CliResu
         (None, false) => ("keep", SecretBundle::new()),
     };
     let id = proxy.id().await?;
-    proxy
+    let imported_certs =
+        resolve_cert_slots(client, &mut args.ca_cert, &mut args.client_cert).await?;
+    if let Err(error) = proxy
         .update(settings_from_edit_args(&args), action, value)
-        .await?;
+        .await
+    {
+        rollback_imported_certs(client, &imported_certs).await;
+        return Err(CliError::from(error));
+    }
     print(json, &json!({"id": id, "updated": true}), || {
-        println!("updated profile {}", short_id(&id));
+        println!("updated network {}", short_id(&id));
     });
     Ok(())
 }
@@ -675,26 +351,49 @@ async fn resolve_cert_slots(
     client: &Client,
     ca_cert: &mut Option<String>,
     client_cert: &mut Option<String>,
-) -> CliResult<()> {
+) -> CliResult<Vec<OwnedObjectPath>> {
+    let mut newly_imported = Vec::new();
     for slot in [ca_cert, client_cert] {
         let Some(query) = slot.clone() else {
             continue;
         };
-        let path = resolve_certificate(client, &query).await?;
-        let id = client.certificate(path).await?.id().await?;
-        *slot = Some(id);
+        match resolve_or_import_certificate(client, &query).await {
+            Ok((path, imported)) => {
+                if imported {
+                    newly_imported.push(path.clone());
+                }
+                match client.certificate(path).await {
+                    Ok(proxy) => match proxy.id().await {
+                        Ok(id) => *slot = Some(id),
+                        Err(error) => {
+                            rollback_imported_certs(client, &newly_imported).await;
+                            return Err(CliError::from(error));
+                        }
+                    },
+                    Err(error) => {
+                        rollback_imported_certs(client, &newly_imported).await;
+                        return Err(CliError::from(error));
+                    }
+                }
+            }
+            Err(error) => {
+                rollback_imported_certs(client, &newly_imported).await;
+                return Err(error);
+            }
+        }
     }
-    Ok(())
+    Ok(newly_imported)
 }
 
-fn put_setting(settings: &mut ProfileSettings, key: &str, value: Variant<'_>) {
-    settings.insert(
-        key.to_owned(),
-        OwnedVariant::try_from(value).expect("plain value"),
-    );
+async fn rollback_imported_certs(client: &Client, paths: &[OwnedObjectPath]) {
+    for path in paths {
+        if let Ok(proxy) = client.certificate(path.clone()).await {
+            let _ = proxy.delete().await;
+        }
+    }
 }
 
-pub(crate) fn settings_from_add_args(args: &ProfileAddArgs) -> ProfileSettings {
+pub(crate) fn settings_from_add_args(args: &NetworkAddArgs) -> ProfileSettings {
     let mut settings: ProfileSettings = HashMap::new();
     put_setting(&mut settings, "ssid", Variant::from(args.ssid.as_str()));
     put_setting(
@@ -722,7 +421,7 @@ pub(crate) fn settings_from_add_args(args: &ProfileAddArgs) -> ProfileSettings {
     settings
 }
 
-fn apply_add_l3(args: &ProfileAddArgs, settings: &mut ProfileSettings) {
+fn apply_add_l3(args: &NetworkAddArgs, settings: &mut ProfileSettings) {
     if let Some(value) = args.l3 {
         put_setting(settings, "l3", Variant::from(value.as_str()));
     }
@@ -746,7 +445,7 @@ fn apply_add_l3(args: &ProfileAddArgs, settings: &mut ProfileSettings) {
     }
 }
 
-fn apply_add_enterprise(args: &ProfileAddArgs, settings: &mut ProfileSettings) {
+fn apply_add_enterprise(args: &NetworkAddArgs, settings: &mut ProfileSettings) {
     if let Some(value) = args.eap {
         put_setting(settings, "enterprise.eap", Variant::from(value.as_str()));
     }
@@ -800,7 +499,7 @@ fn apply_add_enterprise(args: &ProfileAddArgs, settings: &mut ProfileSettings) {
     }
 }
 
-pub(crate) fn settings_from_edit_args(args: &ProfileEditArgs) -> ProfileSettings {
+pub(crate) fn settings_from_edit_args(args: &NetworkEditArgs) -> ProfileSettings {
     let mut settings: ProfileSettings = HashMap::new();
     if let Some(value) = &args.ssid {
         put_setting(&mut settings, "ssid", Variant::from(value.as_str()));
@@ -830,7 +529,7 @@ pub(crate) fn settings_from_edit_args(args: &ProfileEditArgs) -> ProfileSettings
     settings
 }
 
-fn apply_edit_l3(args: &ProfileEditArgs, settings: &mut ProfileSettings) {
+fn apply_edit_l3(args: &NetworkEditArgs, settings: &mut ProfileSettings) {
     if let Some(value) = args.l3 {
         put_setting(settings, "l3", Variant::from(value.as_str()));
     }
@@ -862,7 +561,7 @@ fn apply_edit_l3(args: &ProfileEditArgs, settings: &mut ProfileSettings) {
     }
 }
 
-fn apply_edit_enterprise(args: &ProfileEditArgs, settings: &mut ProfileSettings) {
+fn apply_edit_enterprise(args: &NetworkEditArgs, settings: &mut ProfileSettings) {
     if let Some(value) = args.eap {
         put_setting(settings, "enterprise.eap", Variant::from(value.as_str()));
     }

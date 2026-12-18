@@ -6,24 +6,17 @@ use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use clap::{Args, Subcommand, ValueEnum};
 use futures_util::StreamExt;
 use kestrel_api::HotspotSettings;
 use kestrel_api::client::{Client, HotspotProxy};
 use serde_json::{Value, json};
-use zbus::{OwnedVariant, Variant};
+use zbus::Variant;
 
+use crate::cli::{HotspotArgs, HotspotCommand, HotspotOnArgs, HotspotSecurityMode};
 use crate::common::{
-    CliError, CliResult, DeviceOpt, addresses_text, json_str_or_dash, json_string_list, print,
-    print_table, prompt_secret, resolve_device, stdin_secret,
+    CliError, CliResult, addresses_text, json_str_or_dash, json_string_list, print, print_table,
+    prompt_secret, put_setting, resolve_device, stdin_secret,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum HotspotSecurityMode {
-    Open,
-    WpaPersonal,
-    Wpa3Personal,
-}
 
 impl HotspotSecurityMode {
     pub(crate) const fn as_str(self) -> &'static str {
@@ -39,88 +32,37 @@ impl HotspotSecurityMode {
     }
 }
 
-#[derive(Debug, Args)]
-#[allow(clippy::struct_excessive_bools)]
-pub(crate) struct StartArgs {
-    /// Hotspot SSID (1-32 UTF-8 bytes).
-    pub(crate) ssid: String,
-    #[command(flatten)]
-    pub(crate) device: DeviceOpt,
-    /// Security mode.
-    #[arg(long, value_enum, default_value_t = HotspotSecurityMode::WpaPersonal)]
-    pub(crate) security: HotspotSecurityMode,
-    /// Operating channel in MHz; omit to let the backend choose.
-    #[arg(short = 'f', long)]
-    pub(crate) frequency: Option<u32>,
-    /// Do not broadcast the SSID.
-    #[arg(long)]
-    pub(crate) hidden: bool,
-    /// Prompt for the passphrase on the terminal.
-    #[arg(long, conflicts_with = "secret_stdin")]
-    pub(crate) ask_secret: bool,
-    /// Read the passphrase from the first line of standard input.
-    #[arg(long)]
-    pub(crate) secret_stdin: bool,
-    /// Return immediately after the request is accepted.
-    #[arg(long)]
-    pub(crate) no_wait: bool,
-    /// Seconds to wait for the hotspot to become active.
-    #[arg(short = 't', long, default_value_t = 30)]
-    pub(crate) timeout: u64,
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum Hotspot {
-    /// Show hotspot status (all AP-capable devices, or one device with `-d`).
-    Status {
-        #[command(flatten)]
-        device: DeviceOpt,
-    },
-    /// Start a SoftAP hotspot.
-    Start(StartArgs),
-    /// Stop the hotspot and restore station orchestration.
-    Stop {
-        #[command(flatten)]
-        device: DeviceOpt,
-        /// Return immediately after the request is accepted.
-        #[arg(long)]
-        no_wait: bool,
-        /// Seconds to wait for the hotspot to stop.
-        #[arg(short = 't', long, default_value_t = 15)]
-        timeout: u64,
-    },
-}
-
-pub(crate) async fn run(client: &Client, command: Hotspot, json: bool) -> CliResult<()> {
-    match command {
-        Hotspot::Status { device } => status(client, device.device.as_deref(), json).await,
-        Hotspot::Start(args) => start(client, &args, json).await,
-        Hotspot::Stop {
-            device,
-            no_wait,
-            timeout,
-        } => stop(client, device.device.as_deref(), no_wait, timeout, json).await,
+pub(crate) async fn run(client: &Client, args: HotspotArgs, json: bool) -> CliResult<()> {
+    let device = args.device.as_deref();
+    match args.command {
+        None => status(client, device, json).await,
+        Some(HotspotCommand::On(on_args)) => start(client, device, &on_args, json).await,
+        Some(HotspotCommand::Off { no_wait, timeout }) => {
+            stop(client, device, no_wait, timeout, json).await
+        }
     }
 }
 
-async fn start(client: &Client, args: &StartArgs, json: bool) -> CliResult<()> {
-    let (iface, _) =
-        resolve_device(client, args.device.device.as_deref(), Some("access-point")).await?;
+async fn start(
+    client: &Client,
+    device: Option<&str>,
+    args: &HotspotOnArgs,
+    json: bool,
+) -> CliResult<()> {
+    let (iface, _) = resolve_device(client, device, Some("access-point")).await?;
     let proxy = client.hotspot(&iface).await?;
     let mut settings: HotspotSettings = HashMap::new();
-    let mut put = |key: &str, value: Variant<'_>| {
-        settings.insert(
-            key.to_owned(),
-            OwnedVariant::try_from(value).expect("plain value"),
-        );
-    };
-    put("ssid", Variant::from(args.ssid.as_str()));
-    put("security", Variant::from(args.security.as_str()));
+    put_setting(&mut settings, "ssid", Variant::from(args.ssid.as_str()));
+    put_setting(
+        &mut settings,
+        "security",
+        Variant::from(args.security.as_str()),
+    );
     if let Some(frequency) = args.frequency {
-        put("frequency", Variant::from(frequency));
+        put_setting(&mut settings, "frequency", Variant::from(frequency));
     }
     if args.hidden {
-        put("hidden", Variant::from(true));
+        put_setting(&mut settings, "hidden", Variant::from(true));
     }
     let secret = if args.secret_stdin {
         Some(stdin_secret()?)
@@ -290,7 +232,8 @@ async fn wait_hotspot_active(
 
 async fn status(client: &Client, device: Option<&str>, json: bool) -> CliResult<()> {
     if let Some(name) = device {
-        let proxy = client.hotspot(name).await?;
+        let (iface, _) = resolve_device(client, Some(name), Some("access-point")).await?;
+        let proxy = client.hotspot(&iface).await?;
         let value = hotspot_json(&proxy).await?;
         print(json, &value, || print_hotspot_detail(&value));
         return Ok(());

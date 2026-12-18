@@ -11,13 +11,10 @@ use kestrel_catalog::{Catalog, CatalogStores};
 use kestrel_controller::{Controller, ControllerPorts, RadioControl};
 use kestrel_l3_networkd::{Networkd, NetworkdConfig};
 use kestrel_ports::l3::L3Provider;
-use kestrel_ports::store::{
-    CertStore, HistoryStore, P2pGroupStore, ProfileRepository, SecretStore, StateStore,
-};
+use kestrel_ports::store::{CertStore, P2pGroupStore, ProfileRepository, SecretStore, StateStore};
 use kestrel_ports::wlan::WlanProvider;
 use kestrel_store::{
-    CertDirectory, CredsScope, HistoryFile, P2pGroupDirectory, ProfileDirectory, StateFile,
-    SystemdCredsStore,
+    CertDirectory, CredsScope, P2pGroupDirectory, ProfileDirectory, StateFile, SystemdCredsStore,
 };
 use kestrel_wlan_iwd::Iwd;
 use kestrel_wlan_wpa::WpaSupplicant;
@@ -134,7 +131,6 @@ pub(crate) async fn run(config: &Path, bus: &str) -> Result<(), DaemonError> {
     let certs: Arc<dyn CertStore> = Arc::new(CertDirectory::new(&settings.storage.certs));
     let p2p_groups: Arc<dyn P2pGroupStore> =
         Arc::new(P2pGroupDirectory::new(&settings.storage.p2p_groups));
-    let history: Arc<dyn HistoryStore> = Arc::new(HistoryFile::new(&settings.storage.history));
     let state: Arc<dyn StateStore> = Arc::new(StateFile::new(&settings.storage.state));
     tracing::info!(
         wireless = wlan.name(),
@@ -148,7 +144,6 @@ pub(crate) async fn run(config: &Path, bus: &str) -> Result<(), DaemonError> {
         secrets,
         certs,
         p2p_groups,
-        history,
     })
     .await
     .map_err(|e| DaemonError::Start(e.to_string()))?;

@@ -1,34 +1,26 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-//! `kestrel wifi`: station scanning, connection management, autoconnect, and history.
+//! Station operations: `scan`, `connect`, and `disconnect`.
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use clap::{Args, Subcommand, ValueEnum};
 use futures_util::StreamExt;
-use kestrel_api::ProfileSettings;
 use kestrel_api::client::{Client, DeviceProxy, ProfileProxy, ScanResult};
+use kestrel_api::{Action, ProfileSettings};
 use kestrel_model::ProfileSecurity;
 use serde_json::{Value, json};
-use zbus::{OwnedObjectPath, OwnedVariant, Variant};
+use zbus::{OwnedObjectPath, Variant};
 use zeroize::Zeroizing;
 
+use crate::cli::{ConnectArgs, PersonalSecurityMode};
 use crate::common::{
-    CliError, CliResult, DeviceOpt, OnOff, dash_if_empty, format_age, format_ambiguous_profiles,
-    matching_profiles, print, print_device_summary, print_table, profile_security, prompt_secret,
-    resolve_device, secret_bundle, setting_string, stdin_secret,
+    CliError, CliResult, format_ambiguous_profiles, matching_profiles, print, print_device_summary,
+    print_table, profile_security, prompt_secret, put_setting, resolve_device, secret_bundle,
+    setting_string, stdin_secret,
 };
 use crate::polkit;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum PersonalSecurityMode {
-    Open,
-    Owe,
-    WpaPersonal,
-    Wpa3Personal,
-}
 
 impl PersonalSecurityMode {
     pub(crate) const fn to_profile_security(self) -> ProfileSecurity {
@@ -41,123 +33,24 @@ impl PersonalSecurityMode {
     }
 }
 
-#[derive(Debug, Subcommand)]
-pub(crate) enum Wifi {
-    /// Scan for visible networks (or print cached results with `--cached`).
-    Scan {
-        #[command(flatten)]
-        device: DeviceOpt,
-        /// Show every BSS instead of the strongest BSS per SSID.
-        #[arg(short = 'a', long)]
-        all: bool,
-        /// Print the latest cached scan results without triggering a new scan.
-        #[arg(long)]
-        cached: bool,
-    },
-    /// Connect to a saved profile (by id, name, or SSID) or join a new SSID.
-    Connect(ConnectArgs),
-    /// Disconnect and hold autoconnect until explicitly resumed.
-    Disconnect {
-        #[command(flatten)]
-        device: DeviceOpt,
-        /// Return immediately after the request is accepted.
-        #[arg(long)]
-        no_wait: bool,
-        /// Seconds to wait for the link to become idle.
-        #[arg(short = 't', long, default_value_t = 15)]
-        timeout: u64,
-    },
-    /// Show or change station autoconnect without changing the current link.
-    Autoconnect {
-        /// Omit to query the current autoconnect state.
-        #[arg(value_enum)]
-        state: Option<OnOff>,
-        #[command(flatten)]
-        device: DeviceOpt,
-    },
-    /// Show recent Wi-Fi station connection events, newest first.
-    History {
-        /// Filter events to one wireless interface.
-        #[arg(short = 'd', long = "device", value_name = "IFACE")]
-        device: Option<String>,
-        /// Maximum number of events to display.
-        #[arg(short = 'n', long, default_value_t = 20)]
-        limit: u32,
-    },
-}
-
-#[derive(Debug, Args)]
-#[allow(clippy::struct_excessive_bools)]
-pub(crate) struct ConnectArgs {
-    /// Saved profile (id, id prefix, name, or SSID) or new SSID to join.
-    pub(crate) target: String,
-    #[command(flatten)]
-    pub(crate) device: DeviceOpt,
-    /// Security mode for a new network (inferred from scan when omitted).
-    #[arg(long, value_enum)]
-    pub(crate) security: Option<PersonalSecurityMode>,
-    /// Human-readable label for a created or updated profile.
-    #[arg(long)]
-    pub(crate) name: Option<String>,
-    /// Autoconnect priority (higher wins; allows negative values).
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) priority: Option<i32>,
-    /// The network does not broadcast its SSID; requires `--security`.
-    #[arg(long)]
-    pub(crate) hidden: bool,
-    /// Prompt for a passphrase even if the profile already stores one.
-    #[arg(long, conflicts_with = "secret_stdin")]
-    pub(crate) ask_secret: bool,
-    /// Read the passphrase from the first line of standard input.
-    #[arg(long)]
-    pub(crate) secret_stdin: bool,
-    /// Return immediately after the request is accepted.
-    #[arg(long)]
-    pub(crate) no_wait: bool,
-    /// Seconds to wait for `connected`.
-    #[arg(short = 't', long, default_value_t = 30)]
-    pub(crate) timeout: u64,
-}
-
-pub(crate) async fn run(
+pub(crate) async fn scan(
     client: &Client,
-    bus: &str,
-    polkit_guard: &mut polkit::PolkitGuard,
-    command: Wifi,
+    device: Option<&str>,
+    all: bool,
+    cached: bool,
     json: bool,
 ) -> CliResult<()> {
-    match command {
-        Wifi::Scan {
-            device,
-            all,
-            cached,
-        } => {
-            let (_, proxy) =
-                resolve_device(client, device.device.as_deref(), Some("station")).await?;
-            let results = if cached {
-                proxy.get_scan_results().await?
-            } else {
-                scan_and_get(&proxy, Duration::from_secs(20)).await?
-            };
-            print_scan(json, &results, all);
-            Ok(())
-        }
-        Wifi::Connect(args) => wifi_connect(client, bus, polkit_guard, args, json).await,
-        Wifi::Disconnect {
-            device,
-            no_wait,
-            timeout,
-        } => wifi_disconnect(client, device.device.as_deref(), no_wait, timeout, json).await,
-        Wifi::Autoconnect { state, device } => {
-            wifi_autoconnect(client, device.device.as_deref(), state, json).await
-        }
-        Wifi::History { device, limit } => {
-            wifi_history(client, device.as_deref(), limit, json).await
-        }
-    }
+    let (_, proxy) = resolve_device(client, device, Some("station")).await?;
+    let results = if cached {
+        proxy.get_scan_results().await?
+    } else {
+        scan_and_get(&proxy, Duration::from_secs(20)).await?
+    };
+    print_scan(json, &results, all);
+    Ok(())
 }
 
-async fn wifi_disconnect(
+pub(crate) async fn disconnect(
     client: &Client,
     device: Option<&str>,
     no_wait: bool,
@@ -191,67 +84,44 @@ async fn wifi_disconnect(
         json,
         &json!({"device": iface, "state": "disconnected"}),
         || {
-            println!(
-                "{iface}: disconnected; autoconnect is held until `kestrel wifi autoconnect on`"
-            );
+            println!("{iface}: disconnected; autoconnect is held until `kestrel connect`");
         },
     );
     Ok(())
 }
 
-async fn wifi_autoconnect(
-    client: &Client,
-    device: Option<&str>,
-    state: Option<OnOff>,
-    json: bool,
-) -> CliResult<()> {
-    let (iface, proxy) = resolve_device(client, device, Some("station")).await?;
-    if let Some(target) = state {
-        let enabled = target.as_bool();
-        proxy.set_autoconnect(enabled).await?;
-        wait_autoconnect(&proxy, enabled).await?;
-        print(
-            json,
-            &json!({"device": iface, "autoconnect": enabled}),
-            || {
-                println!(
-                    "{iface}: autoconnect {}",
-                    if enabled { "on" } else { "off" }
-                );
-            },
-        );
-    } else {
-        let enabled = proxy.autoconnect_enabled().await?;
-        let held = proxy.autoconnect_held().await?;
-        print(
-            json,
-            &json!({
-                "device": iface,
-                "autoconnect": enabled,
-                "held": held,
-            }),
-            || {
-                let held_note = if held { " (held)" } else { "" };
-                println!(
-                    "{iface}: autoconnect {}{held_note}",
-                    if enabled { "on" } else { "off" }
-                );
-            },
-        );
-    }
-    Ok(())
-}
-
-async fn wifi_connect(
+pub(crate) async fn connect(
     client: &Client,
     bus: &str,
     polkit_guard: &mut polkit::PolkitGuard,
     args: ConnectArgs,
     json: bool,
 ) -> CliResult<()> {
+    let Some(target) = args.target.clone() else {
+        if args.security.is_some()
+            || args.name.is_some()
+            || args.priority.is_some()
+            || args.hidden
+            || args.ask_secret
+            || args.secret_stdin
+        {
+            return Err(CliError::runtime(
+                "network options require a <TARGET> saved network or SSID",
+            ));
+        }
+        return resume_autoconnect(
+            client,
+            args.device.device.as_deref(),
+            args.no_wait,
+            Duration::from_secs(args.timeout),
+            json,
+        )
+        .await;
+    };
+
     let (iface, device) =
         resolve_device(client, args.device.device.as_deref(), Some("station")).await?;
-    let mut matches = matching_profiles(client, &args.target).await?;
+    let mut matches = matching_profiles(client, &target).await?;
 
     match matches.len() {
         1 => {
@@ -264,17 +134,46 @@ async fn wifi_connect(
                 &device,
                 entry.proxy,
                 entry.path,
-                args,
+                &args,
                 json,
             )
             .await
         }
-        0 => connect_new(client, bus, polkit_guard, &iface, &device, args, json).await,
+        0 => {
+            connect_new(
+                client,
+                bus,
+                polkit_guard,
+                &iface,
+                &device,
+                &target,
+                &args,
+                json,
+            )
+            .await
+        }
         _ => Err(CliError::runtime(format_ambiguous_profiles(
-            &args.target,
-            &matches,
+            &target, &matches,
         ))),
     }
+}
+
+async fn resume_autoconnect(
+    client: &Client,
+    device: Option<&str>,
+    no_wait: bool,
+    timeout: Duration,
+    json: bool,
+) -> CliResult<()> {
+    let (iface, proxy) = resolve_device(client, device, Some("station")).await?;
+    proxy.set_autoconnect(true).await?;
+    if !no_wait {
+        wait_autoconnect(&proxy, true, timeout).await?;
+    }
+    print(json, &json!({"device": iface, "autoconnect": true}), || {
+        println!("{iface}: autoconnect resumed");
+    });
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,7 +185,7 @@ async fn connect_existing(
     device: &DeviceProxy<'_>,
     profile: ProfileProxy<'_>,
     path: OwnedObjectPath,
-    args: ConnectArgs,
+    args: &ConnectArgs,
     json: bool,
 ) -> CliResult<()> {
     let existing_settings = profile.settings().await?;
@@ -299,7 +198,7 @@ async fn connect_existing(
         Some(mode) => {
             if existing_security.is_enterprise() {
                 return Err(CliError::runtime(
-                    "use `kestrel profile edit` to change an 802.1X enterprise profile's security mode",
+                    "use `kestrel network edit` to change an 802.1X enterprise network's security mode",
                 ));
             }
             mode.to_profile_security()
@@ -316,7 +215,7 @@ async fn connect_existing(
 
     if wants_secret || wants_settings_update {
         polkit_guard
-            .ensure_authorized(client.connection(), bus, &[polkit::ACTION_MODIFY_PROFILES])
+            .ensure_authorized(client.connection(), bus, &[Action::ModifyProfiles])
             .await?;
     }
 
@@ -327,14 +226,14 @@ async fn connect_existing(
     } else if missing_secret {
         if is_eap_tls {
             return Err(CliError::runtime(
-                "this EAP-TLS profile has no private key; run `kestrel profile edit <profile> --private-key-file <path>`",
+                "this EAP-TLS network has no private key; run `kestrel network edit <network> --private-key-file <path>`",
             ));
         }
         if std::io::stdin().is_terminal() {
             Some(prompt_secret()?)
         } else {
             return Err(CliError::runtime(
-                "this profile has no passphrase; use --secret-stdin in a script",
+                "this network has no passphrase; use --secret-stdin in a script",
             ));
         }
     } else {
@@ -343,23 +242,21 @@ async fn connect_existing(
 
     if wants_settings_update || secret.is_some() {
         let mut settings: ProfileSettings = HashMap::new();
-        let mut put = |key: &str, value: Variant<'_>| {
-            settings.insert(
-                key.to_owned(),
-                OwnedVariant::try_from(value).expect("plain value"),
-            );
-        };
         if security_changed {
-            put("security", Variant::from(target_security.as_str()));
+            put_setting(
+                &mut settings,
+                "security",
+                Variant::from(target_security.as_str()),
+            );
         }
         if let Some(name) = &args.name {
-            put("name", Variant::from(name.as_str()));
+            put_setting(&mut settings, "name", Variant::from(name.as_str()));
         }
         if let Some(priority) = args.priority {
-            put("priority", Variant::from(priority));
+            put_setting(&mut settings, "priority", Variant::from(priority));
         }
         if args.hidden {
-            put("hidden", Variant::from(true));
+            put_setting(&mut settings, "hidden", Variant::from(true));
         }
         let action = if secret.is_some() { "set" } else { "keep" };
         profile
@@ -385,13 +282,15 @@ async fn connect_existing(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn connect_new(
     client: &Client,
     bus: &str,
     polkit_guard: &mut polkit::PolkitGuard,
     iface: &str,
     device: &DeviceProxy<'_>,
-    args: ConnectArgs,
+    target: &str,
+    args: &ConnectArgs,
     json: bool,
 ) -> CliResult<()> {
     let security = match args.security {
@@ -401,28 +300,20 @@ async fn connect_new(
                 "a hidden network needs --security open|owe|wpa-personal|wpa3-personal",
             ));
         }
-        None => {
-            infer_security(
-                device,
-                &args.target,
-                Duration::from_secs(args.timeout),
-                json,
-            )
-            .await?
-        }
+        None => infer_security(device, target, Duration::from_secs(args.timeout), json).await?,
     };
     if security.is_enterprise() {
         return Err(CliError::runtime(
-            "enterprise networks require `kestrel profile add <SSID> --security wpa-enterprise --eap <method> --identity <name>`",
+            "enterprise networks require `kestrel network add <SSID> --security wpa-enterprise --eap <method> --identity <name>`",
         ));
     }
 
     polkit_guard
-        .ensure_authorized(client.connection(), bus, &[polkit::ACTION_MODIFY_PROFILES])
+        .ensure_authorized(client.connection(), bus, &[Action::ModifyProfiles])
         .await?;
 
-    let secret = new_network_secret(&args, security)?;
-    let settings = new_network_settings(&args, security);
+    let secret = new_network_secret(args, security)?;
+    let settings = new_network_settings(target, args, security);
     let path = client
         .manager()
         .await?
@@ -437,7 +328,7 @@ async fn connect_new(
         device,
         &path,
         iface,
-        Some(&args.target),
+        Some(target),
         args.no_wait,
         false,
         Duration::from_secs(args.timeout),
@@ -620,24 +511,22 @@ fn new_network_secret(
     }
 }
 
-fn new_network_settings(args: &ConnectArgs, security: ProfileSecurity) -> ProfileSettings {
+fn new_network_settings(
+    ssid: &str,
+    args: &ConnectArgs,
+    security: ProfileSecurity,
+) -> ProfileSettings {
     let mut settings = HashMap::new();
-    let mut put = |key: &str, value: Variant<'_>| {
-        settings.insert(
-            key.to_owned(),
-            OwnedVariant::try_from(value).expect("plain value"),
-        );
-    };
-    put("ssid", Variant::from(args.target.as_str()));
-    put("security", Variant::from(security.as_str()));
+    put_setting(&mut settings, "ssid", Variant::from(ssid));
+    put_setting(&mut settings, "security", Variant::from(security.as_str()));
     if let Some(name) = &args.name {
-        put("name", Variant::from(name.as_str()));
+        put_setting(&mut settings, "name", Variant::from(name.as_str()));
     }
     if let Some(priority) = args.priority {
-        put("priority", Variant::from(priority));
+        put_setting(&mut settings, "priority", Variant::from(priority));
     }
     if args.hidden {
-        put("hidden", Variant::from(true));
+        put_setting(&mut settings, "hidden", Variant::from(true));
     }
     settings
 }
@@ -712,16 +601,28 @@ async fn wait_connected(
     }
 }
 
-async fn wait_autoconnect(device: &DeviceProxy<'_>, enabled: bool) -> CliResult<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+async fn wait_autoconnect(
+    device: &DeviceProxy<'_>,
+    enabled: bool,
+    timeout: Duration,
+) -> CliResult<()> {
+    let mut changes = device.receive_autoconnect_enabled_changed().await;
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         if device.autoconnect_enabled().await? == enabled {
             return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(CliError::timeout("timed out waiting for autoconnect state"));
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => return Err(CliError::Interrupted),
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(CliError::timeout("timed out waiting for autoconnect state"));
+            }
+            event = changes.next() => {
+                if event.is_none() {
+                    return Err(CliError::runtime("device disappeared while waiting"));
+                }
+            }
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -754,58 +655,6 @@ async fn wait_l3_ready(device: &DeviceProxy<'_>, timeout: Duration) -> CliResult
             }
         }
     }
-}
-
-async fn wifi_history(
-    client: &Client,
-    device_filter: Option<&str>,
-    limit: u32,
-    json: bool,
-) -> CliResult<()> {
-    // When filtering by device, fetch up to the server cap (500) before trimming to `limit`.
-    let fetch_limit = if device_filter.is_some() && limit > 0 {
-        500
-    } else {
-        limit
-    };
-    let mut events = client.manager().await?.history(fetch_limit).await?;
-    if let Some(iface) = device_filter {
-        events.retain(|(_, dev, _, _, _, _)| dev == iface);
-        events.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    }
-    let value: Vec<Value> = events
-        .iter()
-        .map(|(at, device, ssid, profile, outcome, detail)| {
-            json!({
-                "at": at,
-                "device": device,
-                "ssid": ssid,
-                "profile": profile,
-                "outcome": outcome,
-                "detail": detail,
-            })
-        })
-        .collect();
-    print(json, &Value::Array(value), || {
-        let rows: Vec<Vec<String>> = events
-            .iter()
-            .map(|(at, device, ssid, _, outcome, detail)| {
-                vec![
-                    format_age(*at),
-                    device.clone(),
-                    dash_if_empty(ssid).to_owned(),
-                    outcome.clone(),
-                    detail.clone(),
-                ]
-            })
-            .collect();
-        print_table(
-            &["WHEN", "DEVICE", "SSID", "OUTCOME", "DETAIL"],
-            &rows,
-            Some("No connection history."),
-        );
-    });
-    Ok(())
 }
 
 #[derive(Debug)]

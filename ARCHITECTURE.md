@@ -14,8 +14,8 @@ networking.
 │                   device/profile/certificate/group/session objects     │
 ├────────────────────────┬───────────────────────────────────────────────┤
 │ kestrel-controller     │ kestrel-catalog                               │
-│ coordinator · drivers  │ profiles · secrets · certs · P2P groups ·     │
-│ FIFO Executor · sweep  │ history (referential integrity + events)      │
+│ coordinator · drivers  │ profiles · secrets · certs · P2P groups       │
+│ FIFO Executor · sweep  │ (referential integrity + events)              │
 ├────────────────────────┤                                               │
 │ kestrel-machines       │                                               │
 │ Station · P2pSession · │                                               │
@@ -122,7 +122,7 @@ AP and its L3 binding in order and releases them in reverse on every exit.
 
 One radio coordinator task owns all live machine state without awaiting I/O,
 while `kestrel-catalog` owns persisted profiles, sealed credentials,
-certificates, persistent P2P groups, and history behind serialized store writes.
+certificates, and persistent P2P groups behind serialized store writes.
 Each device (shared by station and hotspot) and each P2P session has a generic
 FIFO `Executor` task that runs its commands strictly in order. A slow backend
 therefore never blocks other devices, and teardown is never reordered. Commands
@@ -174,9 +174,6 @@ the next start. The e2e suite proves this against the real networkd.
   connection. The group PSK is a sealed secret, so reconnecting needs no WPS.
 - **Settings:** `/etc/kestrel/kestrel.toml`, read-only, with unknown keys
   rejected.
-- **History:** `/var/lib/kestrel/history.jsonl`, bounded and written
-  atomically with mode 0600. Each event records time, device, SSID, profile,
-  outcome, and a stable failure code. It is diagnostic, never configuration.
 - **Radio state:** `/var/lib/kestrel/state.toml`, schema-versioned and
   written atomically with mode 0600. Records the user's software wireless
   toggle (`WirelessEnabled`) across daemon restarts and reboots.
@@ -201,16 +198,16 @@ the next start. The e2e suite proves this against the real networkd.
 
 `com.hihusky.Kestrel` is an ObjectManager tree of devices (with optional
 `P2P` and `Hotspot` sub-interfaces), profiles, imported certificates,
-persistent P2P groups, and sessions. `Manager` exposes read-only `DefaultDevice`
-and `ConfiguredDefaultDevice` hints so desktop shells and casting services can
-track the active or administrator-preferred radio while mutating calls remain
-explicitly addressed to `Device` objects
+persistent P2P groups, and sessions. `Manager` exposes the read-only
+`DefaultDevice` configuration hint (`[wireless].default_device`) so desktop
+shells and CLI consumers can honor administrator preferences while mutating
+calls remain explicitly addressed to `Device` objects
 ([ADR-0012](docs/adr/0012-northbound-default-device-selection.md)). Every
 mutating method is authorized by polkit. Interactive input (secrets, peer
 authorization, PIN display) goes only to the single registered agent, which is
 dropped when its owner leaves the bus. Errors have stable names. `kestrel-api`
 defaults to its lightweight `client` feature (including reusable
-`default_device`, `resolve_device`, and `select_device` helpers) for Rust
+`resolve_device` and `select_device` helpers) for Rust
 compositors and CLI consumers; the `server` feature builds the D-Bus object
 server for `kestrel-daemon`. See [docs/dbus-api.md](docs/dbus-api.md) and
 [docs/adr/](docs/adr/README.md).

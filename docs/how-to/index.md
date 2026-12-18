@@ -23,7 +23,7 @@ Task-oriented procedures for end users, system administrators, and desktop/scrip
 
 | Guide | What it covers |
 | :--- | :--- |
-| [Scripting, Agents, and Polkit](scripting-and-agents.md) | Machine-readable `--json` output, NDJSON `monitor` streaming, non-interactive secret input, running `kestrel agent`, and customizing polkit authorization rules. |
+| [Scripting, Agents, and Polkit](scripting-and-agents.md) | Machine-readable `--json` output, non-interactive secret input, D-Bus desktop agents, and customizing polkit authorization rules. |
 | [Troubleshooting](troubleshooting.md) | Diagnostic checklist, enabling debug logs, and resolving common startup, permission, L2/L3, credential, hotspot, and rfkill issues. |
 
 For exhaustive syntax, defaults, and error tables, see the [Reference](../reference/index.md).

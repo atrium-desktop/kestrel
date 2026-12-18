@@ -29,10 +29,9 @@ mod subnet;
 pub use config::{ControllerConfig, HotspotConfig, SessionConfig, StationConfig};
 pub use control::{ControllerHandle, HotspotControl, P2pControl, RadioControl, StationControl};
 pub use error::ControllerError;
-pub use kestrel_machines::station::StationState;
 pub use kestrel_model::SessionId;
 pub use radio::{Controller, ControllerPorts};
 pub use snapshot::{
     ControllerEvent, DeviceSnapshot, HotspotStatusSnapshot, RadioSnapshot, ScanEntry,
-    SessionSnapshot,
+    SessionSnapshot, StationStatusSnapshot,
 };

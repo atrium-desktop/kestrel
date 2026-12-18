@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-12-15
+Last updated: 2026-12-18
 
 A milestone is done when its code, tests (unit, property, adapter, API, e2e
 where applicable), and docs are complete. Anything that needs real radios is
@@ -11,20 +11,19 @@ has been run with evidence kept.
 
 - Optional `[wireless].default_device` setting in `/etc/kestrel/kestrel.toml`
   with strict `InterfaceName` validation and graceful hotplug fallback.
-- Read-only `Manager.DefaultDevice` (`o`) and `Manager.ConfiguredDefaultDevice`
-  (`s`) D-Bus properties backed by an atomic `RadioSnapshot`, emitting
-  `PropertiesChanged` across hotplug, station, hotspot, and P2P transitions
+- Read-only `Manager.DefaultDevice` (`s`, const) D-Bus property exposing
+  `[wireless].default_device` (or empty string when unset)
   ([ADR-0012](docs/adr/0012-northbound-default-device-selection.md)).
-- Reusable snapshot-backed `Client::default_device()`, `resolve_device()`, and
-  `select_device()` helpers in `kestrel-api`, integrated into `kestrel` CLI
-  with `station` capability filtering and default-device reporting in
-  `kestrel status`.
+- Reusable snapshot-backed `Client::resolve_device()` and
+  `Client::select_device()` helpers in `kestrel-api`, integrated into
+  `kestrel` CLI with `station` capability filtering and default-device
+  reporting in `kestrel status`.
 
 ## v0.0.4: CLI contract overhaul and production daemon supervision (done)
 
 - Strict task-oriented CLI grammar, ambiguity-safe automatic device resolution
   (`-d/--device` / `KESTREL_DEVICE`), wait-by-default async semantics,
-  `kestrel completions` (installed for bash/zsh/fish by `Makefile`), and
+  build-time shell completions (installed for bash/zsh/fish by `Makefile`), and
   semantic exit codes ([ADR-0010](docs/adr/0010-cli-grammar-and-interaction-contract.md)).
 - Production daemon supervision: active-liveness systemd watchdog
   (`WatchdogSec=30s` probing both `RadioCoordinator` and D-Bus), fail-fast exit

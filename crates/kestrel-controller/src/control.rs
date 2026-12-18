@@ -385,12 +385,6 @@ impl RadioControl {
         ask(&self.tx, Request::DefaultDevice).await
     }
 
-    pub async fn configured_default_device(
-        &self,
-    ) -> Result<Option<InterfaceName>, ControllerError> {
-        ask(&self.tx, Request::ConfiguredDefaultDevice).await
-    }
-
     pub async fn set_agent(&self, agent: Option<Arc<dyn Agent>>) -> Result<(), ControllerError> {
         ask(&self.tx, |reply| Request::SetAgent(agent, reply)).await
     }

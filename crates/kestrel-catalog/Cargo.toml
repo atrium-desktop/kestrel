@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Persisted profile, secret, certificate, P2P group, and history catalog for Kestrel"
+description = "Persisted profile, secret, certificate, and P2P group catalog for Kestrel"
 
 [dependencies]
 kestrel-model.workspace = true

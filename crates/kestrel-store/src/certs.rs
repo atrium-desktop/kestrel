@@ -38,15 +38,6 @@ impl CertStore for CertDirectory {
             .await
     }
 
-    async fn get(&self, id: CertId) -> PortResult<Option<Certificate>> {
-        self.inner
-            .load_one(id.simple(), |cert: &Certificate| {
-                cert.validate().map_err(|e| e.to_string())?;
-                Ok(cert.id.simple())
-            })
-            .await
-    }
-
     async fn save(&self, cert: &Certificate) -> PortResult<()> {
         cert.validate()
             .map_err(|e| PortError::InvalidArgument(e.to_string()))?;

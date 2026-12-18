@@ -78,7 +78,7 @@ pub(crate) async fn update(shared: &Shared, profile: WifiProfile) -> zbus::Resul
 
 #[zbus::interface(name = "com.hihusky.Kestrel.Profile")]
 impl Profile {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn id(&self) -> String {
         self.profile.id.to_string()
     }

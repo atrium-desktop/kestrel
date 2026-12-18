@@ -14,51 +14,26 @@ Kestrel supports WPA2-Enterprise (`wpa-enterprise`) and WPA3-Enterprise (`wpa3-e
 
 Kestrel separates public trust anchors from private secrets:
 
-- **Public certificates** (CA bundles and EAP-TLS client certificates) are imported with `kestrel certificate add` (alias: `kestrel cert add`) and stored as `0600` TOML records under `/var/lib/kestrel/certs/<uuid>.toml`. Public PEM text is never readable back over D-Bus; only metadata and SHA-256 fingerprints are exposed.
+- **Public certificates** (CA bundles and EAP-TLS client certificates) are automatically imported by `kestrel network add` / `kestrel network edit` when you pass a local PEM file path to `--ca-cert` or `--client-cert`, and stored as `0600` TOML records under `/var/lib/kestrel/certs/<uuid>.toml`. Public PEM text is never readable back over D-Bus; only metadata and SHA-256 fingerprints are exposed.
 - **Private keys and passwords** are never stored in the certificate store. `kestrel` reads `--private-key-file` locally (maximum 256 KiB), sends it over D-Bus as a write-only secret bundle, and `kestrel-daemon` seals it with `systemd-creds` under `/var/lib/kestrel/secrets/<uuid>.cred`.
 - At association time, Kestrel injects certificates and private keys into `wpa_supplicant` as in-memory `blob://kestrel-*` blobs and deletes those blobs on disconnect and during crash-recovery sweeps.
 
 ---
 
-## 2. Import Public Certificates
+## 2. Create Enterprise Networks
 
-Import a PEM CA certificate or CA bundle (maximum 1 MiB; pass `-` to read from stdin). When reading from a file, `--name` is optional and defaults to the filename stem:
-
-```sh
-kestrel certificate add ./corp-ca.pem --name "Corp CA"
-```
-
-For EAP-TLS, import your public client certificate as well:
-
-```sh
-kestrel certificate add ./alice-cert.pem --name "Alice Client"
-```
-
-Inspect imported certificates and their SHA-256 fingerprints:
-
-```sh
-kestrel certificate list
-kestrel certificate show "Corp CA"
-```
-
-Certificate references in `--ca-cert` and `--client-cert` accept the full UUID, an 8+ character UUID prefix, or the certificate's `--name`.
-
----
-
-## 3. Create Enterprise Profiles
-
-Enterprise profiles are created with `kestrel profile add` (not `kestrel wifi connect`, which creates personal/open profiles only).
+Enterprise networks are created with `kestrel network add` (not `kestrel connect`, which creates personal/open networks only). `--ca-cert` and `--client-cert` accept either a local PEM file path (auto-imported into the daemon's certificate store) or an already-imported certificate UUID/prefix/name.
 
 ### PEAP + MSCHAPv2 (Username & Password with Pinned CA)
 
 ```sh
-kestrel profile add "CorpWiFi" \
+kestrel network add "CorpWiFi" \
   --security wpa-enterprise \
   --eap peap \
   --identity "alice@corp.example" \
   --anonymous-identity "anonymous@corp.example" \
   --phase2 mschapv2 \
-  --ca-cert "Corp CA" \
+  --ca-cert ./corp-ca.pem \
   --domain-suffix-match corp.example \
   --ask-secret
 ```
@@ -68,7 +43,7 @@ kestrel profile add "CorpWiFi" \
 If your RADIUS server uses a publicly trusted certificate instead of a private CA, pass `--system-ca` instead of `--ca-cert`:
 
 ```sh
-kestrel profile add "Eduroam" \
+kestrel network add "Eduroam" \
   --security wpa-enterprise \
   --eap ttls \
   --identity "alice@uni.example" \
@@ -79,17 +54,17 @@ kestrel profile add "Eduroam" \
   --ask-secret
 ```
 
-> **Mutual exclusion:** Setting both `--ca-cert` and `--system-ca` on the same profile is rejected so server verification policy is never ambiguous. When switching an existing profile via `profile edit`, combine `--clear-ca-cert --system-ca true` (or `--system-ca false --ca-cert "Corp CA"`).
+> **Mutual exclusion:** Setting both `--ca-cert` and `--system-ca` on the same network is rejected so server verification policy is never ambiguous. When switching an existing network via `network edit`, combine `--clear-ca-cert --system-ca true` (or `--system-ca false --ca-cert ./corp-ca.pem`).
 
 ### EAP-TLS (Client Certificate + Sealed Private Key)
 
 ```sh
-kestrel profile add "CorpTLS" \
+kestrel network add "CorpTLS" \
   --security wpa3-enterprise \
   --eap tls \
   --identity "alice@corp.example" \
-  --ca-cert "Corp CA" \
-  --client-cert "Alice Client" \
+  --ca-cert ./corp-ca.pem \
+  --client-cert ./alice-cert.pem \
   --private-key-file ./alice.key \
   --domain-suffix-match corp.example
 ```
@@ -97,12 +72,12 @@ kestrel profile add "CorpTLS" \
 If `./alice.key` is encrypted with a passphrase, supply that key passphrase on stdin (non-interactively) or omit `--private-key-password-stdin` to be prompted when running in a terminal:
 
 ```sh
-printf '%s\n' "$KEY_PASSPHRASE" | kestrel profile add "CorpTLS" \
+printf '%s\n' "$KEY_PASSPHRASE" | kestrel network add "CorpTLS" \
   --security wpa3-enterprise \
   --eap tls \
   --identity "alice@corp.example" \
-  --ca-cert "Corp CA" \
-  --client-cert "Alice Client" \
+  --ca-cert ./corp-ca.pem \
+  --client-cert ./alice-cert.pem \
   --private-key-file ./alice.key \
   --private-key-password-stdin
 ```
@@ -110,7 +85,7 @@ printf '%s\n' "$KEY_PASSPHRASE" | kestrel profile add "CorpTLS" \
 ### EAP-PWD
 
 ```sh
-kestrel profile add "CampusPWD" \
+kestrel network add "CampusPWD" \
   --security wpa3-enterprise \
   --eap pwd \
   --identity "alice@campus.example" \
@@ -122,38 +97,31 @@ kestrel profile add "CampusPWD" \
 Use `--altsubject-match` (repeatable) to enforce specific `SubjectAltName` patterns on the RADIUS server certificate, and `--clear-altsubject-match` to remove them when editing:
 
 ```sh
-kestrel profile edit "CorpWiFi" \
+kestrel network edit "CorpWiFi" \
   --altsubject-match "DNS:radius1.corp.example" \
   --altsubject-match "DNS:radius2.corp.example"
 ```
 
 ---
 
-## 4. Connect and Verify
+## 3. Connect and Verify
 
-Connect using the saved profile and verify the configuration:
+Connect using the saved network and verify the configuration:
 
 ```sh
-kestrel profile show "CorpWiFi"
-kestrel wifi connect "CorpWiFi"
+kestrel network show "CorpWiFi"
+kestrel connect "CorpWiFi"
 kestrel status wlp0s20f3
 ```
 
 ---
 
-## 5. Rotate or Delete Certificates
+## 4. Rotate Certificates or Credentials
 
-Kestrel enforces referential integrity between profiles and certificates. Attempting to delete a certificate while any saved profile still references it fails with `Busy`:
+To rotate a CA or client certificate, pass the new PEM file to `network edit`:
 
 ```sh
-# 1. Import the replacement certificate
-kestrel certificate add ./corp-ca-new.pem --name "Corp CA 2027"
-
-# 2. Switch every profile onto the new certificate
-kestrel profile edit "CorpWiFi" --ca-cert "Corp CA 2027"
-
-# 3. Delete the old certificate
-kestrel certificate delete "Corp CA" -y
+kestrel network edit "CorpWiFi" --ca-cert ./corp-ca-2027.pem
 ```
 
-Changing `--eap` or `--security` on an existing profile clears its stored secret bundle automatically; pass `--ask-secret`, `--secret-stdin`, or `--private-key-file` to install new credentials.
+Changing `--eap` or `--security` on an existing network clears its stored secret bundle automatically; pass `--ask-secret`, `--secret-stdin`, or `--private-key-file` to install new credentials. Direct certificate store management (`ImportCertificate`, `Delete`) is also available over D-Bus (`com.hihusky.Kestrel.Certificate`).

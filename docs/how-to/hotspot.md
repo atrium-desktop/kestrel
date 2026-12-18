@@ -16,22 +16,22 @@ Any device listing `access-point` in `capabilities` exports `com.hihusky.Kestrel
 
 ---
 
-## 2. Start a Hotspot
+## 2. Turn On a Hotspot
 
-`hotspot start` waits until the hotspot reaches `active` by default (pass `--no-wait` to return immediately):
+`hotspot on` waits until the hotspot reaches `active` by default (pass `--no-wait` to return immediately):
 
 ```sh
 # WPA2-PSK (default) with an interactive, no-echo passphrase prompt (8..=63 chars)
-kestrel hotspot start "kestrel-ap"
+kestrel hotspot on "kestrel-ap"
 
 # Open hotspot on channel 6 (2437 MHz)
-kestrel hotspot start "kestrel-ap" --security open -f 2437
+kestrel hotspot on "kestrel-ap" --security open -f 2437
 
 # WPA3-SAE hotspot with hidden SSID on a specific device
-kestrel hotspot start "kestrel-ap" -d wlp0s20f3 --security wpa3-personal --hidden
+kestrel hotspot on "kestrel-ap" -d wlp0s20f3 --security wpa3-personal --hidden
 
 # Non-interactive script: passphrase read from the first line of stdin
-printf '%s\n' "$AP_PASSPHRASE" | kestrel hotspot start "kestrel-ap" --secret-stdin
+printf '%s\n' "$AP_PASSPHRASE" | kestrel hotspot on "kestrel-ap" --secret-stdin
 ```
 
 Security mode support by backend:
@@ -65,9 +65,9 @@ Kestrel writes `IPMasquerade=ipv4` into the hotspot's runtime `.network` unit (`
 ## 4. Inspect Status, Leases, and Clients
 
 ```sh
-kestrel hotspot status                 # table of every AP-capable device
-kestrel hotspot status -d wlp0s20f3    # detailed view including DHCP leases
-kestrel --json hotspot status
+kestrel hotspot                 # table of every AP-capable device
+kestrel hotspot -d wlp0s20f3    # detailed view including DHCP leases
+kestrel --json hotspot
 ```
 
 The hotspot progresses through `starting` → `configuring-l3` → `active`:
@@ -78,13 +78,13 @@ The hotspot progresses through `starting` → `configuring-l3` → `active`:
 
 ---
 
-## 5. Stop the Hotspot and Restore Station Mode
+## 5. Turn Off the Hotspot and Restore Station Mode
 
 ```sh
-kestrel hotspot stop
+kestrel hotspot off
 ```
 
-`hotspot stop` waits until the hotspot reaches `stopped` by default. Stopping tears down L3, stops the AP, and restores station orchestration so autoconnect resumes automatically (unless station autoconnect was already held before the hotspot started).
+`hotspot off` waits until the hotspot reaches `stopped` by default. Stopping tears down L3, stops the AP, and restores station orchestration so autoconnect resumes automatically (unless station autoconnect was already held before the hotspot started).
 
 If `kestrel-daemon` is killed abruptly (`kill -9`), the next startup sweep removes tagged `wpa_supplicant` AP blocks, resets `iwd` AP-mode devices back to `station`, and deletes the runtime `.network` unit.
 

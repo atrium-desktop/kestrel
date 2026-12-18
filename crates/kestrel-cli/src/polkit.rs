@@ -2,8 +2,8 @@
 
 //! Client-side polkit preflight and `pkttyagent` fallback for `kestrel`.
 //!
-//! Before prompting the user for a Wi-Fi passphrase, WPS PIN, or delete
-//! confirmation, the CLI checks authorization against `org.freedesktop.PolicyKit1`
+//! Before prompting the user for a Wi-Fi passphrase or delete confirmation,
+//! the CLI checks authorization against `org.freedesktop.PolicyKit1`
 //! on the system bus. If interactive authentication is required on a terminal
 //! without a desktop polkit agent, it spawns `pkttyagent --fallback` for the
 //! lifetime of the command so authentication succeeds inline instead of failing
@@ -15,13 +15,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use kestrel_api::Action;
 use zbus::Variant;
-
-pub(crate) const ACTION_CONNECT: &str = "com.hihusky.kestrel.connect";
-pub(crate) const ACTION_HOTSPOT: &str = "com.hihusky.kestrel.hotspot";
-pub(crate) const ACTION_MODIFY_PROFILES: &str = "com.hihusky.kestrel.modify-profiles";
-pub(crate) const ACTION_TOGGLE_WIRELESS: &str = "com.hihusky.kestrel.toggle-wireless";
-pub(crate) const ACTION_REGISTER_AGENT: &str = "com.hihusky.kestrel.register-agent";
 
 const POLKIT_SERVICE: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -55,7 +50,7 @@ impl PolkitGuard {
         &mut self,
         connection: &zbus::Connection,
         bus: &str,
-        actions: &[&str],
+        actions: &[Action],
     ) -> zbus::Result<()> {
         if bus != "system" || actions.is_empty() {
             return Ok(());
@@ -76,7 +71,8 @@ impl PolkitGuard {
         };
 
         for &action in actions {
-            let Ok((authorized, challenge)) = check(&proxy, &sender, action, 0).await else {
+            let action_id = action.polkit_id();
+            let Ok((authorized, challenge)) = check(&proxy, &sender, action_id, 0).await else {
                 // If polkitd is unavailable (e.g. bus-policy mode), let the daemon decide.
                 return Ok(());
             };
@@ -84,16 +80,16 @@ impl PolkitGuard {
                 continue;
             }
             if !challenge {
-                return Err(access_denied(action));
+                return Err(access_denied(action_id));
             }
             if self.agent.is_none() && std::io::stdin().is_terminal() {
                 self.agent = spawn_tty_agent(&sender).await;
             }
-            let (interactive_ok, _) = check(&proxy, &sender, action, 1)
+            let (interactive_ok, _) = check(&proxy, &sender, action_id, 1)
                 .await
-                .map_err(|_| access_denied(action))?;
+                .map_err(|_| access_denied(action_id))?;
             if !interactive_ok {
-                return Err(access_denied(action));
+                return Err(access_denied(action_id));
             }
         }
         Ok(())

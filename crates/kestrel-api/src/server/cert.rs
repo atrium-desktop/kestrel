@@ -29,17 +29,17 @@ pub(crate) async fn export(shared: &Shared, cert: ModelCertificate) -> zbus::Res
 
 #[zbus::interface(name = "com.hihusky.Kestrel.Certificate")]
 impl Certificate {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn id(&self) -> String {
         self.cert.id.to_string()
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn name(&self) -> String {
         self.cert.name.clone()
     }
 
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn fingerprint_sha256(&self) -> String {
         self.cert.fingerprint_sha256()
     }

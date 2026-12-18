@@ -25,8 +25,8 @@ Because `kestrel-daemon` delegates all packet and kernel work, `kestrel.service`
 │ kestrel-api       ObjectManager tree, polkit, agent bridge             │
 ├────────────────────────┬───────────────────────────────────────────────┤
 │ kestrel-controller     │ kestrel-catalog                               │
-│ coordinator · drivers  │ profiles · secrets · certs · P2P groups ·     │
-│ FIFO Executor · sweep  │ history (referential integrity + events)      │
+│ coordinator · drivers  │ profiles · secrets · certs · P2P groups       │
+│ FIFO Executor · sweep  │ (referential integrity + events)              │
 ├────────────────────────┤                                               │
 │ kestrel-machines       │                                               │
 │ Station · P2pSession · │                                               │

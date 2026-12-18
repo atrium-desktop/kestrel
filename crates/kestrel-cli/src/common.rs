@@ -3,18 +3,19 @@
 //! Shared CLI errors, device resolution, formatting, prompting, bounded I/O,
 //! and object-lookup helpers.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::{Args, ValueEnum};
 use kestrel_api::client::{Client, DeviceProxy, DeviceResolutionError, ProfileProxy};
 use kestrel_api::{ProfileSettings, SecretBundle};
-use kestrel_model::ProfileSecurity;
+use kestrel_model::{CertificatePem, ProfileSecurity};
 use serde_json::{Value, json};
-use zbus::OwnedObjectPath;
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 use zeroize::Zeroizing;
 
 pub(crate) type CliResult<T> = Result<T, CliError>;
@@ -80,32 +81,6 @@ impl From<DeviceResolutionError> for CliError {
             DeviceResolutionError::Dbus(dbus) => Self::from(dbus),
             other => Self::Runtime(other.to_string()),
         }
-    }
-}
-
-/// Optional `-d / --device` flag shared across single-device commands.
-#[derive(Debug, Default, Clone, Args)]
-pub(crate) struct DeviceOpt {
-    /// Wireless interface name (auto-selected when unique or configured via `[wireless].default_device`).
-    #[arg(
-        short = 'd',
-        long = "device",
-        env = "KESTREL_DEVICE",
-        value_name = "IFACE"
-    )]
-    pub(crate) device: Option<String>,
-}
-
-/// Common `on` / `off` toggle value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum OnOff {
-    On,
-    Off,
-}
-
-impl OnOff {
-    pub(crate) const fn as_bool(self) -> bool {
-        matches!(self, Self::On)
     }
 }
 
@@ -308,10 +283,6 @@ pub(crate) fn read_bounded_file(path: &str, max_bytes: usize) -> CliResult<Strin
     read_bounded_reader(file, max_bytes, path)
 }
 
-pub(crate) fn read_bounded_stdin(max_bytes: usize) -> CliResult<String> {
-    read_bounded_reader(std::io::stdin().lock(), max_bytes, "standard input")
-}
-
 /// Builds the D-Bus secret bundle from an optional passphrase.
 pub(crate) fn secret_bundle(passphrase: Option<&str>) -> SecretBundle {
     match passphrase {
@@ -437,7 +408,6 @@ pub(crate) async fn device_json(client: &Client, device: &DeviceProxy<'_>) -> Cl
         "online_state": device.online_state().await?,
         "last_failure": device.last_failure().await?,
         "last_failure_detail": device.last_failure_detail().await?,
-        "autoconnect_held": device.autoconnect_held().await?,
         "autoconnect_enabled": device.autoconnect_enabled().await?,
         "profiles_needing_secrets": needing_secrets,
     }))
@@ -525,22 +495,92 @@ pub(crate) fn format_ambiguous_profiles(query: &str, matches: &[MatchedProfile])
         })
         .collect();
     format!(
-        "{query:?} matches several profiles ({}); specify the profile id",
+        "{query:?} matches several saved networks ({}); specify the network id",
         choices.join("; ")
     )
 }
 
-/// Finds a unique profile by id (including a unique 8+ character prefix), name,
-/// or SSID. Ambiguity or missing match is an error.
+/// Finds a unique saved network by id (including a unique 8+ character prefix),
+/// name, or SSID. Ambiguity or missing match is an error.
 pub(crate) async fn resolve_profile(client: &Client, query: &str) -> CliResult<OwnedObjectPath> {
     let mut matches = matching_profiles(client, query).await?;
     match matches.len() {
         1 => Ok(matches.remove(0).path),
-        0 => Err(CliError::runtime(format!("no profile matches {query:?}"))),
+        0 => Err(CliError::runtime(format!(
+            "no saved network matches {query:?}"
+        ))),
         _ => Err(CliError::runtime(format_ambiguous_profiles(
             query, &matches,
         ))),
     }
+}
+
+const MAX_CERT_PEM_BYTES: usize = 1024 * 1024;
+
+/// Resolves a certificate argument from either a local PEM file path
+/// (deduplicated by SHA-256 fingerprint or auto-imported into the daemon's
+/// certificate store) or an already-imported certificate id, 8+ char prefix,
+/// or name.
+///
+/// Returns `(object_path, newly_imported)` so callers can roll back newly
+/// imported certificates if a subsequent mutation fails.
+pub(crate) async fn resolve_or_import_certificate(
+    client: &Client,
+    arg: &str,
+) -> CliResult<(OwnedObjectPath, bool)> {
+    let path = Path::new(arg);
+    if path.is_file() {
+        let label = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("certificate")
+            .to_owned();
+        let raw_pem = read_bounded_file(arg, MAX_CERT_PEM_BYTES)?;
+        let validated =
+            CertificatePem::new(&raw_pem).map_err(|e| CliError::runtime(e.to_string()))?;
+        let fingerprint = validated.fingerprint_sha256();
+        for existing in client.certificates().await? {
+            if existing.fingerprint_sha256().await? == fingerprint {
+                return Ok((existing.inner().path().to_owned().into(), false));
+            }
+        }
+        let imported = client
+            .manager()
+            .await?
+            .import_certificate(&label, validated.as_str())
+            .await
+            .map_err(CliError::from)?;
+        return Ok((imported, true));
+    }
+    let looks_like_path = arg.contains('/')
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("pem")
+                    || ext.eq_ignore_ascii_case("crt")
+                    || ext.eq_ignore_ascii_case("cer")
+            });
+    if looks_like_path {
+        return Err(CliError::runtime(format!(
+            "certificate file not found: {arg}"
+        )));
+    }
+    resolve_certificate(client, arg)
+        .await
+        .map(|existing| (existing, false))
+}
+
+pub(crate) fn put_setting(
+    settings: &mut HashMap<String, OwnedVariant>,
+    key: &str,
+    value: Variant<'_>,
+) {
+    settings.insert(
+        key.to_owned(),
+        OwnedVariant::try_from(value).expect("plain value"),
+    );
 }
 
 /// Finds a certificate by id, id prefix, or name.
@@ -565,30 +605,6 @@ pub(crate) async fn resolve_certificate(
         ))),
         _ => Err(CliError::runtime(format!(
             "{query:?} matches several certificates; specify the certificate id"
-        ))),
-    }
-}
-
-/// Finds a persistent group by id (including a unique 8+ character prefix),
-/// name, or SSID.
-pub(crate) async fn resolve_p2p_group(client: &Client, query: &str) -> CliResult<OwnedObjectPath> {
-    let mut matches: Vec<OwnedObjectPath> = Vec::new();
-    for group in client.p2p_groups().await? {
-        let id = group.id().await?;
-        if id_matches(&id, query) || group.name().await? == query || group.ssid().await? == query {
-            let path: OwnedObjectPath = group.inner().path().to_owned().into();
-            if !matches.contains(&path) {
-                matches.push(path);
-            }
-        }
-    }
-    match matches.len() {
-        1 => Ok(matches.remove(0)),
-        0 => Err(CliError::runtime(format!(
-            "no persistent group matches {query:?}"
-        ))),
-        _ => Err(CliError::runtime(format!(
-            "{query:?} matches several persistent groups; specify the group id"
         ))),
     }
 }

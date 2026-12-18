@@ -91,7 +91,6 @@ profiles = "$STATE/profiles"
 secrets = "$STATE/secrets"
 certs = "$STATE/certs"
 p2p_groups = "$STATE/p2p-groups"
-history = "$STATE/history.jsonl"
 state = "$STATE/state.toml"
 secret_backend = "systemd-creds"
 EOF
@@ -112,17 +111,17 @@ grep -q ' ready' "$ARTIFACTS/kestrel-daemon.log" || {
 CTL="sudo $BIN/kestrel"
 $CTL status | tee "$ARTIFACTS/status-initial.txt"
 
-printf 'hwsim-hotspot-passphrase\n' | $CTL hotspot start kestrel-hwsim-ap \
+printf 'hwsim-hotspot-passphrase\n' | $CTL hotspot on kestrel-hwsim-ap \
     -d "$AP_IF" --security wpa-personal --secret-stdin
 
-$CTL hotspot status -d "$AP_IF" | tee "$ARTIFACTS/hotspot-active.txt"
-$CTL --json hotspot status -d "$AP_IF" | grep -q '"state": "active"' || {
+$CTL hotspot -d "$AP_IF" | tee "$ARTIFACTS/hotspot-active.txt"
+$CTL --json hotspot -d "$AP_IF" | grep -q '"state": "active"' || {
     echo "FAIL: hotspot did not become active" | tee "$ARTIFACTS/result.txt"
     exit 1
 }
 
 echo "== associating station $STA_IF to hotspot on $AP_IF"
-printf 'hwsim-hotspot-passphrase\n' | $CTL wifi connect kestrel-hwsim-ap \
+printf 'hwsim-hotspot-passphrase\n' | $CTL connect kestrel-hwsim-ap \
     -d "$STA_IF" --security wpa-personal --secret-stdin -t 30 | tee "$ARTIFACTS/sta-connected.txt"
 $CTL --json status "$STA_IF" | tee "$ARTIFACTS/sta-status.json" | grep -q '"state": "connected"' || {
     echo "FAIL: station did not connect to hwsim hotspot" | tee "$ARTIFACTS/result.txt"
@@ -133,9 +132,9 @@ $CTL --json status "$STA_IF" | grep -q '"192\.168\.49\.' || {
     exit 1
 }
 
-$CTL wifi disconnect -d "$STA_IF"
-$CTL hotspot stop -d "$AP_IF"
-$CTL --json hotspot status -d "$AP_IF" | grep -q '"state": "stopped"' || {
+$CTL disconnect -d "$STA_IF"
+$CTL hotspot off -d "$AP_IF"
+$CTL --json hotspot -d "$AP_IF" | grep -q '"state": "stopped"' || {
     echo "FAIL: hotspot did not stop cleanly" | tee "$ARTIFACTS/result.txt"
     exit 1
 }

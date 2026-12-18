@@ -16,7 +16,7 @@ Real-hardware testing against `wpa_supplicant` v2.12 and `zbus` 6.3 exposed thre
 Establish three binding red-lines across all D-Bus adapters, monitors, and test fakes:
 
 1. **Strict drain/worker separation for every `zbus::MessageStream`.** No task polling `MessageStream::next().await` may perform async D-Bus RPCs on the shared `zbus::Connection` inline. Every signal monitor splits into:
-   - a non-blocking **drain task** that reads messages off `MessageStream` and immediately forwards them into an unbounded `tokio::sync::mpsc` channel (for ordered event monitors in `kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-daemon/power`, and `kestrel-cli/agent`) or coalesces wakeups into a `tokio::sync::Notify` (for `kestrel-l3-networkd`);
+   - a non-blocking **drain task** that reads messages off `MessageStream` and immediately forwards them into a `tokio::sync::mpsc` channel (bounded with non-blocking `try_send()` per ADR-0011, for ordered event monitors in `kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-api`, and `kestrel-daemon/power`) or coalesces wakeups into a `tokio::sync::Notify` (for `kestrel-l3-networkd`);
    - an ordered **worker task** that performs async D-Bus RPCs sequentially in arrival order.
    Every adapter owns `AbortHandle`s for its monitor tasks and aborts them in `Drop` so no background tasks leak.
 2. **Interface- and path-scoped `MatchRule`s with unique-owner verification.** Signal monitors must subscribe only to the exact interfaces and object path namespaces they consume (excluding `fi.w1.wpa_supplicant1.BSS` churn at the bus daemon) and must verify `header.sender()` against the tracked unique bus owner (`wpa_owner` / `iwd_owner`) for non-`NameOwnerChanged` signals.

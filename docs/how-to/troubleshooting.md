@@ -10,7 +10,6 @@ Gather the current view across Kestrel, systemd, networkd, DNS, and rfkill:
 
 ```sh
 kestrel status
-kestrel wifi history --limit 20
 systemctl status kestrel systemd-networkd systemd-resolved wpa_supplicant iwd
 journalctl -u kestrel -n 100 --no-pager
 networkctl list
@@ -71,9 +70,9 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
 ### `kestrel status <iface>` shows `idle` / `offline` even though Wi-Fi is already connected
 
 - **Cause 1: The connection was established outside Kestrel.** Kestrel only reports state for connections it orchestrates; it does not import `/etc/wpa_supplicant/wpa_supplicant.conf` or adopt external connections.
-  - **Fix:** Confirm `kestrel profile list` and connect through Kestrel (`kestrel wifi connect "<SSID>"`).
+  - **Fix:** Confirm `kestrel network list` and connect through Kestrel (`kestrel connect "<SSID>"`).
 - **Cause 2: A second manual `wpa_supplicant` process is running alongside `wpa_supplicant.service`.** Look for processes like `wpa_supplicant -B -i <iface> -c /etc/wpa_supplicant/wpa_supplicant.conf` via `ps -ef | grep wpa_supplicant`. Running two supplicants on the same interface causes `nl80211: kernel reports: Match already configured` and breaks P2P/association.
-  - **Fix:** Stop the manual process, ensure only `wpa_supplicant.service` (`wpa_supplicant -u`) is running, restart `kestrel`, and reconnect with `kestrel wifi connect`.
+  - **Fix:** Stop the manual process, ensure only `wpa_supplicant.service` (`wpa_supplicant -u`) is running, restart `kestrel`, and reconnect with `kestrel connect`.
 
 ### `AccessDenied` when running `kestrel`
 
@@ -96,9 +95,9 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
 
 ### `Busy` when starting a hotspot, P2P session, agent, or deleting a certificate
 
-- **Hotspot vs. P2P:** A single wireless device cannot run a SoftAP hotspot and a Wi-Fi Direct session concurrently. Stop the active hotspot (`kestrel hotspot stop`) or close the active P2P session (`kestrel p2p session close <id>`) first.
-- **Agent registration:** Only one D-Bus agent (`kestrel agent` or a desktop shell agent) may be registered at a time.
-- **Certificate deletion:** A certificate cannot be deleted while any saved profile references it. Check `kestrel profile list` / `kestrel profile show <profile>` and re-point or delete referencing profiles first.
+- **Hotspot vs. P2P:** A single wireless device cannot run a SoftAP hotspot and a Wi-Fi Direct session concurrently. Turn off the active hotspot (`kestrel hotspot off`) or close the active P2P session over D-Bus first.
+- **Agent registration:** Only one D-Bus agent may be registered at a time.
+- **Certificate deletion:** A certificate cannot be deleted while any saved network references it. Check `kestrel network list` / `kestrel network show <network>` and re-point or forget referencing networks first.
 
 ### Wi-Fi associates (`configuring-l3`) but fails with `l3-failed` or `timeout`
 
@@ -113,9 +112,9 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
 
 ### Profile shows `secrets-required` or `auth-failed`
 
-- **`auth-failed`:** The AP or RADIUS server rejected the passphrase/key. Kestrel stops retrying automatically instead of looping; update the secret with `kestrel profile edit <profile> --ask-secret` (or respond to `kestrel agent`), then reconnect.
+- **`auth-failed`:** The AP or RADIUS server rejected the passphrase/key. Kestrel stops retrying automatically instead of looping; update the secret with `kestrel network edit <network> --ask-secret` (or respond to a registered desktop agent), then reconnect.
 - **`secrets-required`:** Either no secret was saved yet, or `systemd-creds` could not unseal `/var/lib/kestrel/secrets/<uuid>.cred` (for example after a TPM2 reset or re-running `systemd-creds setup --force`). Unreadable files are automatically quarantined as `*.cred.invalid`.
-  - **Fix:** Verify the host credential key exists (`sudo systemd-creds setup`), then re-save the passphrase with `kestrel profile edit <profile> --ask-secret` (or supply it via `kestrel agent`).
+  - **Fix:** Verify the host credential key exists (`sudo systemd-creds setup`), then re-save the passphrase with `kestrel network edit <network> --ask-secret`.
 
 ### Hotspot clients connect and receive an IP, but have no internet access
 
@@ -126,8 +125,8 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
 
 ### Wi-Fi stays off after reboot
 
-- **Cause:** `kestrel radio off` persists `WirelessEnabled = false` in `/var/lib/kestrel/state.toml`.
-- **Fix:** Run `kestrel radio on`.
+- **Cause:** `kestrel off` persists `WirelessEnabled = false` in `/var/lib/kestrel/state.toml`.
+- **Fix:** Run `kestrel on`.
 
 ### Checking for Leftover State After a Crash
 
@@ -135,6 +134,5 @@ After a daemon crash or `kill -9`, restarting `kestrel` automatically runs `swee
 
 ```sh
 ls /run/systemd/network/10-kestrel-* 2>/dev/null || echo "clean"
-kestrel p2p session list
-kestrel hotspot status
+kestrel hotspot
 ```

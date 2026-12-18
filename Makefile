@@ -24,7 +24,7 @@ TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 all: build
 
 build:
-	$(CARGO) build --release -p kestrel-daemon -p kestrel-cli
+	KESTREL_GEN_COMPLETIONS_DIR=$(CURDIR)/$(TARGET_DIR)/completions $(CARGO) build --release -p kestrel-daemon -p kestrel-cli
 
 check:
 	$(CARGO) fmt --all -- --check
@@ -55,13 +55,9 @@ install: build
 	install -Dm644 data/com.hihusky.Kestrel.service $(DBUS_SERVICEDIR)/com.hihusky.Kestrel.service
 	install -Dm644 data/com.hihusky.kestrel.policy $(POLKIT_DIR)/com.hihusky.kestrel.policy
 	install -Dm644 config.example.toml $(SYSCONFDIR)/kestrel.toml.example
-	install -d $(BASH_COMPDIR) $(ZSH_COMPDIR) $(FISH_COMPDIR)
-	$(TARGET_DIR)/release/kestrel completions bash > $(BASH_COMPDIR)/kestrel
-	chmod 644 $(BASH_COMPDIR)/kestrel
-	$(TARGET_DIR)/release/kestrel completions zsh > $(ZSH_COMPDIR)/_kestrel
-	chmod 644 $(ZSH_COMPDIR)/_kestrel
-	$(TARGET_DIR)/release/kestrel completions fish > $(FISH_COMPDIR)/kestrel.fish
-	chmod 644 $(FISH_COMPDIR)/kestrel.fish
+	install -Dm644 $(TARGET_DIR)/completions/kestrel.bash $(BASH_COMPDIR)/kestrel
+	install -Dm644 $(TARGET_DIR)/completions/_kestrel $(ZSH_COMPDIR)/_kestrel
+	install -Dm644 $(TARGET_DIR)/completions/kestrel.fish $(FISH_COMPDIR)/kestrel.fish
 	install -Dm644 LICENSE $(DOCDIR)/LICENSE
 	install -Dm644 README.md $(DOCDIR)/README.md
 	install -Dm644 ARCHITECTURE.md $(DOCDIR)/ARCHITECTURE.md

@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
+#[cfg(feature = "server")]
 use std::collections::HashMap;
+#[cfg(feature = "server")]
 use std::fmt;
 
+#[cfg(feature = "server")]
 use async_trait::async_trait;
+#[cfg(feature = "server")]
 use zbus::Variant;
 
+#[cfg(feature = "server")]
 use crate::ApiError;
 
 /// What a caller is trying to do. Each maps to a polkit action declared in
@@ -37,17 +42,20 @@ impl Action {
 }
 
 /// Decides whether a bus peer may perform an action.
+#[cfg(feature = "server")]
 #[async_trait]
 pub trait Authorizer: Send + Sync + fmt::Debug {
     async fn check(&self, sender: &str, action: Action) -> Result<(), ApiError>;
 }
 
 /// Asks polkit, allowing interactive authentication.
+#[cfg(feature = "server")]
 #[derive(Debug, Clone)]
 pub struct Polkit {
     connection: zbus::Connection,
 }
 
+#[cfg(feature = "server")]
 impl Polkit {
     /// `connection` must be on the system bus, where polkit runs.
     pub const fn new(connection: zbus::Connection) -> Self {
@@ -55,6 +63,7 @@ impl Polkit {
     }
 }
 
+#[cfg(feature = "server")]
 #[async_trait]
 impl Authorizer for Polkit {
     async fn check(&self, sender: &str, action: Action) -> Result<(), ApiError> {
@@ -96,9 +105,11 @@ impl Authorizer for Polkit {
 
 /// Authorizes everything; access control is left to the bus policy.
 /// Intended for a private or session bus (development and tests).
+#[cfg(feature = "server")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AllowAll;
 
+#[cfg(feature = "server")]
 #[async_trait]
 impl Authorizer for AllowAll {
     async fn check(&self, _sender: &str, _action: Action) -> Result<(), ApiError> {
@@ -128,6 +139,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn allow_all_permits_every_action() {
         let auth = AllowAll;

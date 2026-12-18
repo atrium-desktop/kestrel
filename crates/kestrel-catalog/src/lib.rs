@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-//! Persisted configuration and diagnostic asset catalog for Kestrel.
+//! Persisted configuration asset catalog for Kestrel.
 //!
 //! `kestrel-catalog` is the single source of truth for saved Wi-Fi profiles,
-//! sealed credentials, imported X.509 certificates, persistent Wi-Fi Direct
-//! groups, and connection history. It enforces cross-asset invariants (such as
+//! sealed credentials, imported X.509 certificates, and persistent Wi-Fi Direct
+//! groups. It enforces cross-asset invariants (such as
 //! rejecting deletion of referenced certificates), serializes mutations against
 //! the underlying [`kestrel_ports::store`] traits, and broadcasts
 //! [`CatalogEvent`] notifications without depending on radio state machines or
@@ -15,13 +15,11 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use kestrel_model::{
-    CertId, Certificate, CertificatePem, ConnectionEvent, EapMethod, MacAddress, P2pGroupId,
-    P2pGroupProfile, P2pRole, ProfileId, ProfileSecrets, Secret, SecretKey, Ssid, WifiProfile,
+    CertId, Certificate, CertificatePem, EapMethod, MacAddress, P2pGroupId, P2pGroupProfile,
+    P2pRole, ProfileId, ProfileSecrets, Secret, SecretKey, Ssid, WifiProfile,
 };
 use kestrel_ports::PortError;
-use kestrel_ports::store::{
-    CertStore, HistoryStore, P2pGroupStore, ProfileRepository, SecretStore,
-};
+use kestrel_ports::store::{CertStore, P2pGroupStore, ProfileRepository, SecretStore};
 use thiserror::Error;
 use tokio::sync::{Mutex, broadcast};
 
@@ -32,7 +30,6 @@ pub struct CatalogStores {
     pub secrets: Arc<dyn SecretStore>,
     pub certs: Arc<dyn CertStore>,
     pub p2p_groups: Arc<dyn P2pGroupStore>,
-    pub history: Arc<dyn HistoryStore>,
 }
 
 impl fmt::Debug for CatalogStores {
@@ -715,31 +712,12 @@ impl Catalog {
         }
         Ok(())
     }
-
-    // ----- history ------------------------------------------------------
-
-    pub async fn history(&self, limit: usize) -> Result<Vec<ConnectionEvent>, CatalogError> {
-        self.inner
-            .stores
-            .history
-            .recent(limit)
-            .await
-            .map_err(CatalogError::Storage)
-    }
-
-    pub async fn record_history(&self, event: &ConnectionEvent) {
-        if let Err(error) = self.inner.stores.history.record(event).await {
-            tracing::warn!(%error, "cannot record connection history");
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use kestrel_model::{EnterpriseConfig, Phase2Auth, ProfileSecurity};
-    use kestrel_testkit::{
-        MemoryCerts, MemoryHistory, MemoryP2pGroups, MemoryProfiles, MemorySecrets,
-    };
+    use kestrel_testkit::{MemoryCerts, MemoryP2pGroups, MemoryProfiles, MemorySecrets};
 
     use super::*;
 
@@ -752,7 +730,6 @@ mod tests {
             secrets: Arc::new(MemorySecrets::default()),
             certs: Arc::new(MemoryCerts::default()),
             p2p_groups: Arc::new(MemoryP2pGroups::default()),
-            history: Arc::new(MemoryHistory::default()),
         })
         .await
         .expect("catalog opens")
@@ -799,7 +776,6 @@ mod tests {
             secrets: secrets_store.clone(),
             certs: Arc::new(MemoryCerts::default()),
             p2p_groups: Arc::new(MemoryP2pGroups::default()),
-            history: Arc::new(MemoryHistory::default()),
         })
         .await
         .unwrap();

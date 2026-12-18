@@ -63,7 +63,7 @@ pub(crate) async fn update(shared: &Shared, group: P2pGroupProfile) -> zbus::Res
 
 #[zbus::interface(name = "com.hihusky.Kestrel.P2pGroup")]
 impl P2pGroup {
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "const"))]
     fn id(&self) -> String {
         self.group.id.to_string()
     }

@@ -7,7 +7,5 @@ mod store;
 mod wlan;
 
 pub use l3::FakeL3;
-pub use store::{
-    MemoryCerts, MemoryHistory, MemoryP2pGroups, MemoryProfiles, MemorySecrets, MemoryState,
-};
+pub use store::{MemoryCerts, MemoryP2pGroups, MemoryProfiles, MemorySecrets, MemoryState};
 pub use wlan::{FakeWlan, WlanCall};

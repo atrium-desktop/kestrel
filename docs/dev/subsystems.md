@@ -10,12 +10,12 @@ The workspace in [`Cargo.toml`](../../Cargo.toml) contains 15 members (14 crates
 
 | Crate | Layer | Responsibility |
 | :--- | :--- | :--- |
-| `kestrel-model` | Domain | Validated value types (`Ssid`, `Profile`, `Secret`, P2P types, certificates, enterprise EAP, hotspot, failure codes). Zero I/O, zero async. |
+| `kestrel-model` | Domain | Validated value types (`Ssid`, `WifiProfile`, `Secret`, P2P types, certificates, enterprise EAP, hotspot, failure codes). Zero I/O, zero async. |
 | `kestrel-machines` | Domain | Pure sans-IO state machines (`Station` with `station::policy`, `P2pSession`, `Hotspot`). Depends only on `kestrel-model`. |
-| `kestrel-ports` | Boundary | Southbound and interactive agent traits: `WlanProvider`, `P2pProvider`, `ApProvider`, `L3Provider`, `Agent`, `ProfileRepository`, `SecretStore`, `CertStore`, `P2pGroupStore`, `HistoryStore`, `StateStore`. |
-| `kestrel-catalog` | Application | Persisted profile, secret, certificate, persistent P2P group, and history catalog enforcing referential integrity and emitting `CatalogEvent`s. |
+| `kestrel-ports` | Boundary | Southbound and interactive agent traits: `WlanProvider`, `P2pProvider`, `ApProvider`, `L3Provider`, `Agent`, `ProfileRepository`, `SecretStore`, `CertStore`, `P2pGroupStore`, `StateStore`. |
+| `kestrel-catalog` | Application | Persisted profile, secret, certificate, and persistent P2P group catalog enforcing referential integrity and emitting `CatalogEvent`s. |
 | `kestrel-controller` | Application | Live radio coordinator, generic per-entity FIFO `Executor`, station/p2p/hotspot drivers, `SubnetAllocator`, startup/shutdown `sweep()`, and domain control handles (`StationControl`, `HotspotControl`, `P2pControl`, `RadioControl`). |
-| `kestrel-store` | Adapter (Storage) | Atomic profile, certificate, and persistent-group directories (`0600` files in `0700` dirs), `history.jsonl`, `state.toml`, and the `systemd-creds` secret store. |
+| `kestrel-store` | Adapter (Storage) | Atomic profile, certificate, and persistent-group directories (`0600` files in `0700` dirs), `state.toml`, and the `systemd-creds` secret store. |
 | `kestrel-wlan-wpa` | Adapter (L2/P2P/AP) | `wpa_supplicant` D-Bus adapter (`fi.w1.wpa_supplicant1`) for station, P2P, and SoftAP, plus a test fake. |
 | `kestrel-wlan-iwd` | Adapter (L2/AP) | `iwd` D-Bus adapter (`net.connman.iwd`) for station and AP mode, plus a test fake. |
 | `kestrel-l3-networkd` | Adapter (L3) | `systemd-networkd` adapter (`org.freedesktop.network1`): writes `/run/systemd/network/10-kestrel-<link>.network`, invokes `Reload`/`ReconfigureLink`/`Describe`. |

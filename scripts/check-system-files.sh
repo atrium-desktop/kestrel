@@ -107,7 +107,6 @@ profiles = "$WORK/profiles"
 secrets = "$WORK/secrets"
 certs = "$WORK/certs"
 p2p_groups = "$WORK/p2p-groups"
-history = "$WORK/history.jsonl"
 state = "$WORK/state.toml"
 secret_backend = "systemd-creds-user"
 [api]
@@ -129,7 +128,7 @@ done
 systemd-run --user --unit=kestrel-sandbox-check --collect -q "$@" \
     "$BIN/kestrel-daemon" --bus "$ADDRESS" --config "$WORK/kestrel.toml"
 CTL="$BIN/kestrel --bus $ADDRESS"
-printf 'correct horse battery\n' | $CTL profile add home --security wpa-personal \
+printf 'correct horse battery\n' | $CTL network add home --security wpa-personal \
     --l3 unmanaged --secret-stdin >/dev/null
 i=0
 until $CTL --json status | grep -q '"state": "connected"'; do

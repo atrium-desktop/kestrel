@@ -4,7 +4,7 @@
 # the values shown are the defaults. Unknown keys are rejected.
 #
 # Saved networks are NOT configured here: they are profiles managed through
-# the D-Bus API (`kestrel profile add …`) and stored under
+# the D-Bus API (`kestrel network add …`) and stored under
 # /var/lib/kestrel, with secrets encrypted by systemd-creds.
 
 [wireless]
@@ -21,7 +21,6 @@ profiles = "/var/lib/kestrel/profiles"
 secrets = "/var/lib/kestrel/secrets"
 certs = "/var/lib/kestrel/certs"
 p2p_groups = "/var/lib/kestrel/p2p-groups"
-history = "/var/lib/kestrel/history.jsonl"
 state = "/var/lib/kestrel/state.toml"
 secret_backend = "systemd-creds"   # systemd-creds | systemd-creds-user
 

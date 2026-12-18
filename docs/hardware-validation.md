@@ -70,48 +70,48 @@ the daemon log excerpt for each row. Run every row with
 | S11 | Suspend/resume | Reconnects after resume; no duplicate units or network blocks |
 | S12 | `rfkill block wifi`, then unblock | Device disappears or goes idle cleanly; returns after unblock |
 | S13 | `kill -9 kestrel-daemon` while connected, then restart | Log shows the sweep; one unit and one network block afterwards |
-| S14 | `kestrel radio off`, then `on` | Everything released, then reconnects |
-| S15 | `kestrel wifi connect <ssid>` (new network) | Profile created/updated, connection reaches `connected`, `kestrel status <if>` shows SSID/address, `wifi history` has a `connected` event |
-| S16 | `kestrel wifi autoconnect off`, then `on` | Link stays up; `AutoconnectEnabled` flips false/true; a later drop reconnects only when on |
-| S17 | `kestrel profile delete <ssid> -y` | Disconnects if active, removes the profile and its secret, history records `disconnected` |
+| S14 | `kestrel off`, then `kestrel on` | Everything released, then reconnects |
+| S15 | `kestrel connect <ssid>` (new network) | Network saved/updated, connection reaches `connected`, `kestrel status <if>` shows SSID/address, journal logs `station connected` |
+| S16 | `kestrel disconnect`, then `kestrel connect` | Disconnect holds autoconnect; bare `kestrel connect` resumes autoconnect |
+| S17 | `kestrel forget <ssid> -y` | Disconnects if active, removes the saved network and its secret, journal logs `station disconnected` |
 
-### Wi-Fi Direct (wpa_supplicant only)
+### Wi-Fi Direct (wpa_supplicant only; via D-Bus `com.hihusky.Kestrel.P2P`)
 
 | # | Case | Expected |
 |---|------|----------|
-| P1 | `kestrel p2p peer find` with the phone discoverable | Phone listed with its name and device type |
-| P2 | `p2p connect … --go-intent 15`, accept on the phone | Role `group-owner`; `192.168.49.1/24` on `p2p-*`; phone gets a lease; `peer_ip` set |
-| P3 | `p2p connect … --go-intent 0` | Role `client`; address from the phone; `peer_ip` is the phone's |
-| P4 | Phone-initiated connection with `kestrel agent` running | Agent prompt; accepting creates an incoming session |
-| P5 | PIN display (`--wps display`) | PIN shown by the agent only; phone accepts it |
+| P1 | `P2P.Find(30)` with the phone discoverable | Phone listed in `P2P.GetPeers()` with its name and device type |
+| P2 | `P2P.Connect(mac, "pbc", "", 15, false)`, accept on the phone | Role `group-owner`; `192.168.49.1/24` on `p2p-*`; phone gets a lease; `PeerIp` set |
+| P3 | `P2P.Connect(mac, "pbc", "", 0, false)` | Role `client`; address from the phone; `PeerIp` is the phone's |
+| P4 | Phone-initiated connection with a registered `com.hihusky.Kestrel.Agent` | Agent `AuthorizePeer` prompt; accepting creates an incoming session |
+| P5 | PIN display (`wps_method = "display"`) | PIN delivered via `Agent.DisplayPin` only; phone accepts it |
 | P6 | Phone disconnects | Session closes with `peer-disconnected`; unit removed; group gone |
 | P7 | Reject on the phone / time out | Session closes with `negotiation-failed` or `timeout`; nothing left |
 | P8 | Station connected **and** P2P group active | Both work; tearing one down leaves the other intact |
-| P9 | Miracast sink (`p2p wfd set <hex>`) | Session `ready`; `peer_ip` usable by a casting client |
-| P10 | `kestrel p2p start-group -f 2412`, then join from the phone | Role `group-owner`, `autonomous=true`, `peer` empty, `192.168.49.1/24`; phone gets a lease; close removes the group |
-| P11 | `p2p connect … --persistent`, close, then `p2p group list` and `p2p reconnect <group> --peer <mac>` | Group saved with a sealed PSK; the reconnect becomes `ready` without any WPS prompt |
-| P12 | `p2p group delete <group> -y` while the group is closed | Group and its `.cred` file are gone; `secrets/` keeps no orphan |
+| P9 | Miracast sink (`P2P.SetWfdSubelements(bytes)`) | Session `ready`; `PeerIp` usable by a casting client |
+| P10 | `P2P.StartGroup(2412, false)`, then join from the phone | Role `group-owner`, `Autonomous=true`, `Peer` empty, `192.168.49.1/24`; phone gets a lease; `Close()` removes the group |
+| P11 | `P2P.Connect(..., persistent=true)`, close, then `P2P.ConnectPersistent(group, mac, 0)` | Group saved with a sealed PSK; reconnect becomes `ready` without any WPS prompt |
+| P12 | `P2pGroup.Delete()` while the group is closed | Group and its `.cred` file are gone; `secrets/` keeps no orphan |
 
 ### Hotspot (SoftAP)
 
 | # | Case | Expected |
 |---|------|----------|
-| H1 | `kestrel hotspot start kestrel-ap --secret-stdin` with a WPA2 client | State `active`; gateway `/24`; client gets a lease from networkd; `connected_clients` lists it; uplink `ping` works through the masquerade |
-| H2 | `hotspot status` during H1 | `leases` and `connected_clients` match `networkctl`/the client |
-| H3 | `kestrel hotspot stop` | State `stopped`; the station reconnects to its saved profile; no `10-kestrel-*` unit for the AP link remains |
-| H4 | Hotspot while a saved profile autoconnects | The station goes `disabled`, autoconnect stays held, and the station returns after the stop |
-| H5 | `hotspot start kestrel-ap --security open` and `--security wpa3-personal` (both backends) | Both work on `wpa_supplicant` (when the driver supports SAE in AP mode); on `iwd`, every non-`wpa-personal` mode fails with `not-supported` and leaves the AP off |
+| H1 | `kestrel hotspot on kestrel-ap --secret-stdin` with a WPA2 client | State `active`; gateway `/24`; client gets a lease from networkd; `connected_clients` lists it; uplink `ping` works through the masquerade |
+| H2 | `kestrel hotspot` during H1 | `leases` and `connected_clients` match `networkctl`/the client |
+| H3 | `kestrel hotspot off` | State `stopped`; the station reconnects to its saved network; no `10-kestrel-*` unit for the AP link remains |
+| H4 | Hotspot while a saved network autoconnects | The station goes `disabled`, autoconnect stays held, and the station returns after `hotspot off` |
+| H5 | `kestrel hotspot on kestrel-ap --security open` and `--security wpa3-personal` (both backends) | Both work on `wpa_supplicant` (when the driver supports SAE in AP mode); on `iwd`, every non-`wpa-personal` mode fails with `not-supported` and leaves the AP off |
 | H6 | `kill -9` during an active hotspot, then start the daemon | Log shows the sweep; `Device.Mode` is `station` again (iwd) or the AP block is gone (wpa_supplicant); the station reconnects |
 
 ### 802.1X / WPA-Enterprise (wpa_supplicant only)
 
 | # | Case | Expected |
 |---|------|----------|
-| E1 | `certificate add corp-ca.pem --name "Corp CA"`, then `profile add corp-wifi --security wpa-enterprise --eap peap --identity … --phase2 mschapv2 --ca-cert "Corp CA" --ask-secret` | `connected`; RADIUS accepts; `resolvectl` shows the served address |
-| E2 | `certificate delete <id>` while the profile exists | Fails with `Busy`; succeeds once the profile is deleted |
-| E3 | Profile setting both `--ca-cert` and `--system-ca` | Rejected at CLI / profile validation; `wpa_supplicant` never sees a half-configured server-verification policy |
-| E4 | `profile add corp-wifi --security wpa3-enterprise --eap tls --identity … --ca-cert … --client-cert … --private-key-file alice.key` | `connected`; `wpa_cli` shows the TLS method; no key material appears in `/var/lib/kestrel` or in `journalctl -u kestrel` |
-| E5 | `wpa3-enterprise` profile against a WPA2-Enterprise-only AP | Never associates (no downgrade); failure recorded in history |
+| E1 | `kestrel network add corp-wifi --security wpa-enterprise --eap peap --identity … --phase2 mschapv2 --ca-cert ./corp-ca.pem --ask-secret` | CA PEM auto-imported; `connected`; RADIUS accepts; `resolvectl` shows the served address |
+| E2 | D-Bus `Certificate.Delete` while the network exists | Fails with `Busy`; succeeds once the network is forgotten |
+| E3 | Network setting both `--ca-cert` and `--system-ca` | Rejected at CLI / validation; `wpa_supplicant` never sees a half-configured server-verification policy |
+| E4 | `kestrel network add corp-wifi --security wpa3-enterprise --eap tls --identity … --ca-cert ./corp-ca.pem --client-cert ./alice.pem --private-key-file ./alice.key` | `connected`; `wpa_cli` shows the TLS method; no key material appears in `/var/lib/kestrel` or in `journalctl -u kestrel` |
+| E5 | `wpa3-enterprise` profile against a WPA2-Enterprise-only AP | Never associates (no downgrade); failure logged to journal |
 | E6 | Enterprise profile on the iwd backend | `NotSupported`; `Device.SupportedSecurity` omits the enterprise modes |
 | E7 | Host key reset (`systemd-creds setup` forced) with an EAP-TLS profile | Credential quarantined as `*.cred.invalid`; profile reports `secrets-required`; the agent supplies a fresh key |
 
@@ -124,8 +124,8 @@ the daemon log excerpt for each row. Run every row with
 - No secret appears in any log, in `kestrel --json` output, or in
   `/var/lib/kestrel/profiles`, `/var/lib/kestrel/certs`, or
   `/var/lib/kestrel/p2p-groups`.
-- After the P2P and hotspot rows: `kestrel p2p session list` and
-  `kestrel hotspot status` show nothing left active, and no `kestrel-*`
+- After the P2P and hotspot rows: `kestrel hotspot` and D-Bus `Session` objects
+  show nothing left active, and no `kestrel-*`
   blobs remain in `wpa_supplicant` (`wpa_cli` has no `blob://kestrel-*`).
 
 ## Known limitations to record

@@ -392,8 +392,6 @@ dependencies = [
  "kestrel-model",
  "kestrel-ports",
  "kestrel-testkit",
- "serde",
- "thiserror",
  "tokio",
  "tracing",
  "zbus",
@@ -549,7 +547,6 @@ dependencies = [
  "async-trait",
  "kestrel-model",
  "kestrel-ports",
- "tokio",
 ]
 
 [[package]]

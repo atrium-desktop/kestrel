@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-//! `kestrel status` and `kestrel radio`: global/device status and radio control.
+//! `kestrel status`, `kestrel on`, and `kestrel off`: global/device status and wireless toggle.
 
 use std::io::{IsTerminal, Write};
 use std::time::Duration;
@@ -9,8 +9,8 @@ use kestrel_api::client::Client;
 use serde_json::{Value, json};
 
 use crate::common::{
-    CliError, CliResult, OnOff, addresses_text, device_json, format_profile_label,
-    json_str_or_dash, json_string_list, link_has_l3, print, print_table, short_id, signal_text,
+    CliResult, addresses_text, device_json, format_profile_label, json_str_or_dash,
+    json_string_list, link_has_l3, print, print_table, resolve_device, short_id, signal_text,
 };
 
 pub(crate) async fn status(
@@ -19,16 +19,13 @@ pub(crate) async fn status(
     json: bool,
     watch: bool,
 ) -> CliResult<()> {
-    if json && watch {
-        return Err(CliError::runtime("--watch cannot be combined with --json"));
-    }
     loop {
         if watch && std::io::stdout().is_terminal() {
             print!("\x1b[2J\x1b[H");
             let _ = std::io::stdout().flush();
         }
         if let Some(iface) = device {
-            let proxy = client.device(iface).await?;
+            let (_, proxy) = resolve_device(client, Some(iface), None).await?;
             let value = device_json(client, &proxy).await?;
             let needing_labels = resolve_needing_labels(client, &value).await;
             print(json, &value, || {
@@ -48,43 +45,29 @@ pub(crate) async fn status(
     }
 }
 
-pub(crate) async fn radio(client: &Client, state: Option<OnOff>, json: bool) -> CliResult<()> {
+pub(crate) async fn set_wireless(client: &Client, enabled: bool, json: bool) -> CliResult<()> {
     let manager = client.manager().await?;
-    if let Some(target) = state {
-        let enabled = target.as_bool();
-        manager.set_wireless_enabled(enabled).await?;
-        let hardware = manager.wireless_hardware_enabled().await?;
-        print(
-            json,
-            &json!({
-                "wireless_enabled": enabled,
-                "wireless_hardware_enabled": hardware,
-            }),
-            || print_radio_line(enabled, hardware),
-        );
-    } else {
-        let enabled = manager.wireless_enabled().await?;
-        let hardware = manager.wireless_hardware_enabled().await?;
-        print(
-            json,
-            &json!({
-                "wireless_enabled": enabled,
-                "wireless_hardware_enabled": hardware,
-            }),
-            || print_radio_line(enabled, hardware),
-        );
-    }
+    manager.set_wireless_enabled(enabled).await?;
+    let hardware = manager.wireless_hardware_enabled().await?;
+    print(
+        json,
+        &json!({
+            "wireless_enabled": enabled,
+            "wireless_hardware_enabled": hardware,
+        }),
+        || print_wireless_line(enabled, hardware),
+    );
     Ok(())
 }
 
-fn print_radio_line(enabled: bool, hardware: bool) {
+fn print_wireless_line(enabled: bool, hardware: bool) {
     let sw = if enabled { "on" } else { "off" };
     let hw_note = if hardware {
         ""
     } else {
         " (rfkill: hard-blocked)"
     };
-    println!("radio: {sw}{hw_note}");
+    println!("wireless: {sw}{hw_note}");
 }
 
 async fn overview_value(client: &Client) -> CliResult<Value> {
@@ -92,11 +75,8 @@ async fn overview_value(client: &Client) -> CliResult<Value> {
     let wireless = manager.wireless_enabled().await?;
     let hardware = manager.wireless_hardware_enabled().await?;
     let online = manager.online_state().await?;
-    let default_path = manager.default_device().await?;
-    let default_device = kestrel_api::device_from_path(default_path.as_str())
-        .map(kestrel_model::InterfaceName::into_string);
-    let configured = manager.configured_default_device().await?;
-    let configured_default_device = (!configured.is_empty()).then_some(configured);
+    let configured = manager.default_device().await?;
+    let default_device = (!configured.is_empty()).then_some(configured);
     let mut devices = Vec::new();
     for device in client.devices().await? {
         devices.push(device_json(client, &device).await?);
@@ -106,7 +86,6 @@ async fn overview_value(client: &Client) -> CliResult<Value> {
         "wireless_hardware_enabled": hardware,
         "online_state": online,
         "default_device": default_device,
-        "configured_default_device": configured_default_device,
         "devices": devices,
     }))
 }
@@ -123,18 +102,22 @@ fn print_status_overview(value: &Value) {
         ""
     };
     let online = value["online_state"].as_str().unwrap_or("offline");
-    let default_note = match (
-        value["default_device"].as_str(),
-        value["configured_default_device"].as_str(),
-    ) {
-        (Some(def), Some(cfg)) if def != cfg => {
-            format!("  default: {def} (configured: {cfg} unavailable)")
+    let default_note = match value["default_device"].as_str() {
+        Some(def) => {
+            let present = value["devices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|d| d["interface"].as_str() == Some(def));
+            if present {
+                format!("  default: {def}")
+            } else {
+                format!("  default: {def} (unavailable)")
+            }
         }
-        (Some(def), _) => format!("  default: {def}"),
-        (None, Some(cfg)) => format!("  default: - (configured: {cfg} unavailable)"),
-        (None, None) => String::new(),
+        None => String::new(),
     };
-    println!("radio: {sw}{hw_note}  online: {online}{default_note}");
+    println!("wireless: {sw}{hw_note}  online: {online}{default_note}");
     let mut rows = Vec::new();
     for device in value["devices"].as_array().into_iter().flatten() {
         let state = device["state"].as_str().unwrap_or("");
@@ -236,9 +219,9 @@ fn print_device_detail(value: &Value, needing_labels: &[String]) {
             "off"
         }
     );
-    println!("Profile: {}", format_profile_from_json(value));
+    println!("Network: {}", format_profile_from_json(value));
     if !needing_labels.is_empty() {
-        println!("Profiles needing secrets: {}", needing_labels.join(", "));
+        println!("Networks needing secrets: {}", needing_labels.join(", "));
     }
     let last_failure = value["last_failure"].as_str().unwrap_or("");
     if !last_failure.is_empty() {

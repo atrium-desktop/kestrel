@@ -10,7 +10,6 @@ mod cert;
 mod enterprise;
 mod error;
 mod failure;
-mod history;
 mod hotspot;
 mod interface;
 mod p2p;
@@ -22,7 +21,6 @@ pub use cert::{CertId, Certificate, CertificatePem};
 pub use enterprise::{EapMethod, EnterpriseConfig, Phase2Auth};
 pub use error::ModelError;
 pub use failure::FailureReason;
-pub use history::{ConnectionEvent, ConnectionOutcome};
 pub use hotspot::{HotspotConfig, HotspotSecurity};
 pub use interface::{InterfaceName, MacAddress};
 pub use p2p::{

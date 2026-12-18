@@ -5,12 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use kestrel_model::{
-    CertId, Certificate, ConnectionEvent, P2pGroupId, P2pGroupProfile, ProfileId, ProfileSecrets,
-    Secret, SecretKey, WifiProfile,
+    CertId, Certificate, P2pGroupId, P2pGroupProfile, ProfileId, ProfileSecrets, Secret, SecretKey,
+    WifiProfile,
 };
-use kestrel_ports::store::{
-    CertStore, HistoryStore, P2pGroupStore, ProfileRepository, SecretStore, StateStore,
-};
+use kestrel_ports::store::{CertStore, P2pGroupStore, ProfileRepository, SecretStore, StateStore};
 use kestrel_ports::{PortError, PortResult};
 
 /// In-memory profile repository.
@@ -80,10 +78,6 @@ impl CertStore for MemoryCerts {
             .values()
             .cloned()
             .collect())
-    }
-
-    async fn get(&self, id: CertId) -> PortResult<Option<Certificate>> {
-        Ok(self.certs.lock().expect("certs").get(&id).cloned())
     }
 
     async fn save(&self, cert: &Certificate) -> PortResult<()> {
@@ -230,37 +224,5 @@ impl StateStore for MemoryState {
     async fn set_wireless_enabled(&self, enabled: bool) -> PortResult<()> {
         *self.wireless_enabled.lock().expect("state") = Some(enabled);
         Ok(())
-    }
-}
-
-/// In-memory connection history.
-#[derive(Debug, Clone, Default)]
-pub struct MemoryHistory {
-    events: Arc<Mutex<Vec<ConnectionEvent>>>,
-}
-
-impl MemoryHistory {
-    pub fn events(&self) -> Vec<ConnectionEvent> {
-        self.events.lock().expect("history").clone()
-    }
-}
-
-#[async_trait]
-impl HistoryStore for MemoryHistory {
-    async fn record(&self, event: &ConnectionEvent) -> PortResult<()> {
-        self.events.lock().expect("history").push(event.clone());
-        Ok(())
-    }
-
-    async fn recent(&self, limit: usize) -> PortResult<Vec<ConnectionEvent>> {
-        Ok(self
-            .events
-            .lock()
-            .expect("history")
-            .iter()
-            .rev()
-            .take(limit)
-            .cloned()
-            .collect())
     }
 }
