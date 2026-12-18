@@ -499,7 +499,7 @@ fn apply_add_enterprise(args: &NetworkAddArgs, settings: &mut ProfileSettings) {
     }
 }
 
-pub(crate) fn settings_from_edit_args(args: &NetworkEditArgs) -> ProfileSettings {
+fn settings_from_edit_args(args: &NetworkEditArgs) -> ProfileSettings {
     let mut settings: ProfileSettings = HashMap::new();
     if let Some(value) = &args.ssid {
         put_setting(&mut settings, "ssid", Variant::from(value.as_str()));

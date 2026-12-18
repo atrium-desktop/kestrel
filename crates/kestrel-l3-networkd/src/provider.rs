@@ -365,10 +365,6 @@ impl L3Provider for Networkd {
         Ok(())
     }
 
-    async fn status(&self, link: &InterfaceName) -> PortResult<L3Status> {
-        self.inner.describe(link).await
-    }
-
     async fn addresses_in_use(&self) -> PortResult<Vec<IpNet>> {
         let manager = self.inner.manager().await?;
         let reply = manager

@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ModelError, Ssid};
+use crate::{ModelError, ProfileSecurity, Secret, Ssid};
 
 /// Security mode for a SoftAP / hotspot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,6 +68,29 @@ impl HotspotConfig {
                     "frequency {freq} MHz is outside valid 2.4/5/6 GHz bands"
                 )));
             }
+        }
+        Ok(())
+    }
+
+    /// Validates a hotspot passphrase against this configuration's security mode.
+    pub fn validate_secret(&self, secret: Option<&Secret>) -> Result<(), ModelError> {
+        if self.security.needs_secret() {
+            let Some(secret) = secret else {
+                return Err(ModelError::InvalidHotspot(format!(
+                    "{} hotspot requires a passphrase",
+                    self.security
+                )));
+            };
+            let security = match self.security {
+                HotspotSecurity::Open => ProfileSecurity::Open,
+                HotspotSecurity::WpaPersonal => ProfileSecurity::WpaPersonal,
+                HotspotSecurity::Wpa3Personal => ProfileSecurity::Wpa3Personal,
+            };
+            secret.validate_for(security)?;
+        } else if secret.is_some() {
+            return Err(ModelError::InvalidHotspot(
+                "open hotspot does not take a passphrase".to_owned(),
+            ));
         }
         Ok(())
     }

@@ -383,14 +383,6 @@ impl WlanProvider for FakeWlan {
         Ok(())
     }
 
-    async fn link_status(&self, device: &InterfaceName) -> PortResult<LinkStatus> {
-        self.lock()
-            .links
-            .get(device)
-            .cloned()
-            .ok_or_else(|| PortError::NotFound(device.to_string()))
-    }
-
     async fn sweep(&self) -> PortResult<()> {
         self.record(WlanCall::Sweep);
         Ok(())
@@ -478,10 +470,6 @@ impl P2pProvider for FakeWlan {
             device: device.clone(),
         });
         Ok(())
-    }
-
-    async fn peers(&self, _device: &InterfaceName) -> PortResult<Vec<P2pPeer>> {
-        Ok(self.lock().peers.clone())
     }
 
     async fn connect(

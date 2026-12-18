@@ -28,7 +28,7 @@ secret_backend = "systemd-creds"   # systemd-creds | systemd-creds-user
 authorization = "polkit"    # polkit | bus-policy
 
 [p2p]
-device_name = "Kestrel"
+# device_name = "Living room"  # optional; defaults to the host's hostname
 go_intent = 7
 # Candidate /24 subnets for addresses Kestrel serves: P2P group owners and
 # hotspots both allocate from this pool.

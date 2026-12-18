@@ -38,7 +38,7 @@ pub(crate) enum WirelessBackend {
 pub(crate) enum L3Backend {
     #[default]
     Networkd,
-    /// L2 only: every profile must be `l3 = unmanaged`; P2P is unavailable.
+    /// L2 only: every profile must be `l3 = unmanaged`; P2P and hotspots are unavailable.
     None,
 }
 
@@ -129,7 +129,7 @@ pub(crate) struct Api {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct P2p {
-    pub(crate) device_name: String,
+    pub(crate) device_name: Option<String>,
     pub(crate) go_intent: u8,
     pub(crate) subnet_pool: Vec<Ipv4Net>,
 }
@@ -137,7 +137,7 @@ pub(crate) struct P2p {
 impl Default for P2p {
     fn default() -> Self {
         Self {
-            device_name: "Kestrel".to_owned(),
+            device_name: None,
             go_intent: GoIntent::default().get(),
             subnet_pool: ControllerConfig::default().subnet_pool,
         }
@@ -208,8 +208,9 @@ impl Settings {
 
     fn validate(&self) -> Result<(), String> {
         GoIntent::new(self.p2p.go_intent).map_err(|e| e.to_string())?;
-        let name = &self.p2p.device_name;
-        if name.is_empty() || name.len() > 32 || name.chars().any(char::is_control) {
+        if let Some(name) = &self.p2p.device_name
+            && (name.is_empty() || name.len() > 32 || name.chars().any(char::is_control))
+        {
             return Err("p2p.device_name must be 1..=32 bytes without control characters".into());
         }
         if self.p2p.subnet_pool.is_empty() {
@@ -265,7 +266,11 @@ impl Settings {
             },
             hardware_enabled: None,
             subnet_pool: self.p2p.subnet_pool.clone(),
-            p2p_device_name: self.p2p.device_name.clone(),
+            p2p_device_name: self
+                .p2p
+                .device_name
+                .clone()
+                .unwrap_or_else(kestrel_controller::default_p2p_device_name),
             default_go_intent: GoIntent::new(self.p2p.go_intent).unwrap_or_default(),
             agent_timeout: secs(t.agent),
             wireless_enabled: self.wireless.enabled,

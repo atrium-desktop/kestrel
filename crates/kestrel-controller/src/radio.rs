@@ -419,6 +419,21 @@ async fn next<T>(subscription: &mut Option<Subscription<T>>) -> Option<T> {
     }
 }
 
+async fn next_catalog(
+    receiver: &mut Option<broadcast::Receiver<CatalogEvent>>,
+) -> Option<Result<CatalogEvent, broadcast::error::RecvError>> {
+    match receiver {
+        Some(rx) => match rx.recv().await {
+            Err(broadcast::error::RecvError::Closed) => {
+                *receiver = None;
+                None
+            }
+            other => Some(other),
+        },
+        None => std::future::pending().await,
+    }
+}
+
 fn now() -> std::time::Instant {
     tokio::time::Instant::now().into_std()
 }
@@ -437,12 +452,13 @@ impl RadioCoordinator {
         p2p: Option<Subscription<P2pEvent>>,
         ap: Option<Subscription<ApEvent>>,
         l3: Subscription<L3Event>,
-        mut catalog_events: broadcast::Receiver<CatalogEvent>,
+        catalog_events: broadcast::Receiver<CatalogEvent>,
     ) {
         let mut wlan = Some(wlan);
         let mut p2p = p2p;
         let mut ap = ap;
         let mut l3 = Some(l3);
+        let mut catalog_events = Some(catalog_events);
         loop {
             tokio::select! {
                 message = rx.recv() => match message {
@@ -458,7 +474,7 @@ impl RadioCoordinator {
                 Some(event) = next(&mut p2p) => self.on_p2p(event),
                 Some(event) = next(&mut ap) => self.on_ap(event),
                 Some(event) = next(&mut l3) => self.on_l3(event),
-                result = catalog_events.recv() => match result {
+                Some(result) = next_catalog(&mut catalog_events) => match result {
                     Ok(event) => self.on_catalog(&event),
                     Err(broadcast::error::RecvError::Lagged(_)) => self.sync_profiles_if_stale(),
                     Err(broadcast::error::RecvError::Closed) => {}
@@ -1175,11 +1191,16 @@ impl RadioCoordinator {
                 }
             }
             P2pEvent::FindStopped { device } => {
-                if let Some(entry) = self.devices.get(&device)
+                let changed = if let Some(entry) = self.devices.get_mut(&device)
                     && entry.finding
                 {
-                    self.devices.get_mut(&device).expect("device").finding = false;
-                    let snapshot = self.device_snapshot(&self.devices[&device]);
+                    entry.finding = false;
+                    true
+                } else {
+                    false
+                };
+                if changed && let Some(entry) = self.devices.get(&device) {
+                    let snapshot = self.device_snapshot(entry);
                     self.emit(ControllerEvent::DeviceChanged(snapshot));
                 }
             }
@@ -1221,7 +1242,9 @@ impl RadioCoordinator {
                 } else if let Some(p2p) = self.p2p.clone() {
                     tracing::warn!(%device, %group_if, "removing a P2P group no session asked for");
                     tokio::spawn(async move {
-                        let _ = p2p.remove_group(&device, &group_if).await;
+                        if let Err(error) = p2p.remove_group(&device, &group_if).await {
+                            tracing::warn!(%device, %group_if, %error, "failed to remove unexpected P2P group");
+                        }
                     });
                 }
             }
@@ -1260,7 +1283,7 @@ impl RadioCoordinator {
             .unwrap_or_default();
         p2p::spawn_save_persistent_group(
             self.catalog.clone(),
-            p2p::FormedGroup {
+            kestrel_catalog::FormedP2pGroup {
                 role,
                 ssid,
                 go_address,
@@ -1452,13 +1475,11 @@ impl RadioCoordinator {
                 reason,
             } => self.hotspot_input(&device, HotspotInput::CommandFailed { command, reason }),
             Msg::HotspotGateway { device, gateway } => {
+                if let Some(entry) = self.devices.get_mut(&device) {
+                    entry.hotspot_gateway = Some(gateway);
+                }
                 if let Some(entry) = self.devices.get(&device) {
-                    let _ = entry;
-                    self.devices
-                        .get_mut(&device)
-                        .expect("device")
-                        .hotspot_gateway = Some(gateway);
-                    let snap = self.device_snapshot(&self.devices[&device]);
+                    let snap = self.device_snapshot(entry);
                     self.emit(ControllerEvent::DeviceChanged(snap));
                 }
             }
@@ -1721,9 +1742,21 @@ impl RadioCoordinator {
         match request {
             Request::P2pFind(device, timeout, reply) => match self.require_p2p_device(&device) {
                 Ok(p2p) => {
+                    if self
+                        .devices
+                        .get(&device)
+                        .is_some_and(|d| d.hotspot.state().is_active_or_starting())
+                    {
+                        let _ = reply.send(Err(ControllerError::Busy(format!(
+                            "{device} has an active hotspot"
+                        ))));
+                        return;
+                    }
                     if let Some(entry) = self.devices.get_mut(&device) {
                         entry.finding = true;
-                        let snapshot = self.device_snapshot(&self.devices[&device]);
+                    }
+                    if let Some(entry) = self.devices.get(&device) {
+                        let snapshot = self.device_snapshot(entry);
                         self.emit(ControllerEvent::DeviceChanged(snapshot));
                     }
                     let tx = self.tx.clone();

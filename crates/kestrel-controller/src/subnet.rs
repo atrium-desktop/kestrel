@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
 //! Allocation of IPv4 subnets for links that Kestrel serves addresses on
-//! (P2P Group Owner, and later SoftAP).
+//! (P2P Group Owner and SoftAP hotspots).
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;

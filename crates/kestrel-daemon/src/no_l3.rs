@@ -4,7 +4,7 @@
 
 use async_trait::async_trait;
 use kestrel_model::{InterfaceName, IpNet};
-use kestrel_ports::l3::{L3Event, L3Intent, L3Provider, L3Status};
+use kestrel_ports::l3::{L3Event, L3Intent, L3Provider};
 use kestrel_ports::{EventBus, PortError, PortResult, Subscription};
 
 #[derive(Debug, Default)]
@@ -30,10 +30,6 @@ impl L3Provider for NoL3 {
 
     async fn unbind(&self, _link: &InterfaceName) -> PortResult<()> {
         Ok(())
-    }
-
-    async fn status(&self, _link: &InterfaceName) -> PortResult<L3Status> {
-        Ok(L3Status::pending())
     }
 
     async fn addresses_in_use(&self) -> PortResult<Vec<IpNet>> {
@@ -67,7 +63,6 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, PortError::NotSupported(_)));
         provider.unbind(&link).await.unwrap();
-        assert_eq!(provider.status(&link).await.unwrap(), L3Status::pending());
         assert_eq!(provider.addresses_in_use().await.unwrap().len(), 0);
         assert_eq!(provider.sweep().await.unwrap().len(), 0);
     }

@@ -439,3 +439,95 @@ pub async fn fake_control(lab: &Lab) -> zbus::Proxy<'static> {
     .await
     .expect("control proxy")
 }
+
+/// Runs a future on a fresh single-threaded Tokio runtime.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(future)
+}
+
+/// Connects a typed `kestrel-api` client to the lab's private system bus.
+pub async fn dbus_client(lab: &Lab) -> kestrel_api::client::Client {
+    let conn = zbus::connection::Builder::address(lab.bus_address().as_str())
+        .user_id(0)
+        .build()
+        .await
+        .expect("dbus connect");
+    kestrel_api::client::Client::new(conn)
+        .await
+        .expect("kestrel client")
+}
+
+/// Invokes a method on the fake `wpa_supplicant` control interface.
+pub fn control<T>(lab: &Lab, method: &str, args: &T) -> zbus::Message
+where
+    T: serde::ser::Serialize + zbus::zvariant::DynamicType,
+{
+    block_on(async {
+        fake_control(lab)
+            .await
+            .call_method(method, args)
+            .await
+            .unwrap_or_else(|e| panic!("fake {method}: {e}"))
+    })
+}
+
+/// Returns the recorded D-Bus call log from `kestrel-fake-wpa`.
+pub fn fake_calls(lab: &Lab) -> Vec<String> {
+    control(lab, "Calls", &())
+        .body()
+        .deserialize()
+        .expect("calls")
+}
+
+/// Queries the current station state string for `device` via `kestrel status`.
+pub fn device_state(lab: &Lab, device: &str) -> String {
+    ctl(lab, &["status"], None)
+        .ok()
+        .and_then(|status| {
+            status["devices"]
+                .as_array()?
+                .iter()
+                .find(|d| d["interface"] == device)
+                .and_then(|d| d["state"].as_str().map(str::to_owned))
+        })
+        .unwrap_or_default()
+}
+
+/// Lists active P2P sessions from the lab's Kestrel D-Bus tree as JSON values.
+pub fn sessions(lab: &Lab) -> Vec<serde_json::Value> {
+    block_on(async {
+        let client = dbus_client(lab).await;
+        let Ok(list) = client.sessions().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for s in list {
+            let Ok(state) = s.state().await else { continue };
+            let Ok(role) = s.role().await else { continue };
+            let Ok(peer) = s.peer().await else { continue };
+            let Ok(group_if) = s.group_interface().await else {
+                continue;
+            };
+            let Ok(peer_ip) = s.peer_ip().await else {
+                continue;
+            };
+            let Ok(autonomous) = s.autonomous().await else {
+                continue;
+            };
+            out.push(serde_json::json!({
+                "path": s.inner().path().as_str(),
+                "state": state,
+                "role": role,
+                "peer": peer,
+                "group_interface": group_if,
+                "peer_ip": peer_ip,
+                "autonomous": autonomous,
+            }));
+        }
+        out
+    })
+}

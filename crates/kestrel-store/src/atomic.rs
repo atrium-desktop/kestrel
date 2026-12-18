@@ -6,6 +6,19 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kestrel_ports::PortError;
+
+pub(crate) fn io_error(error: &io::Error) -> PortError {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => PortError::PermissionDenied(error.to_string()),
+        _ => PortError::Backend(error.to_string()),
+    }
+}
+
+pub(crate) fn join_error(error: &tokio::task::JoinError) -> PortError {
+    PortError::Backend(format!("storage task failed: {error}"))
+}
+
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Creates `dir` (mode 0700) if missing, rejects symlinks and non-directories,

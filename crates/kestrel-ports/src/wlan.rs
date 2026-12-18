@@ -130,8 +130,6 @@ pub trait WlanProvider: Send + Sync + fmt::Debug {
     /// for the device. Idempotent.
     async fn disconnect(&self, device: &InterfaceName) -> PortResult<()>;
 
-    async fn link_status(&self, device: &InterfaceName) -> PortResult<LinkStatus>;
-
     /// Removes everything Kestrel owns on every device: crash recovery at
     /// startup and the last step of shutdown.
     async fn sweep(&self) -> PortResult<()>;

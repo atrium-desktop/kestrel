@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use kestrel_model::{HotspotSecurity, ProfileSecurity, Security};
+use kestrel_model::{EapMethod, HotspotSecurity, Phase2Auth, ProfileSecurity, Security};
 use kestrel_ports::ap::ApStartRequest;
 use kestrel_ports::wlan::ConnectRequest;
 use kestrel_ports::{PortError, PortResult};
@@ -21,6 +21,25 @@ pub(crate) struct BlobRefs {
     pub(crate) ca_cert: Option<String>,
     pub(crate) client_cert: Option<String>,
     pub(crate) private_key: Option<String>,
+}
+
+fn wpa_eap_name(method: EapMethod) -> &'static str {
+    match method {
+        EapMethod::Tls => "TLS",
+        EapMethod::Peap => "PEAP",
+        EapMethod::Ttls => "TTLS",
+        EapMethod::Pwd => "PWD",
+    }
+}
+
+fn wpa_phase2_value(phase2: Phase2Auth) -> &'static str {
+    match phase2 {
+        Phase2Auth::Mschapv2 => "auth=MSCHAPV2",
+        Phase2Auth::Pap => "auth=PAP",
+        Phase2Auth::Chap => "auth=CHAP",
+        Phase2Auth::Mschap => "auth=MSCHAP",
+        Phase2Auth::Gtc => "auth=GTC",
+    }
 }
 
 fn select_key_mgmt(supported: &[String], candidates: &[&str]) -> String {
@@ -57,13 +76,13 @@ fn insert_enterprise_args(
     args.insert("ieee80211w", Value::from(pmf));
     if let Some(ent) = &request.enterprise {
         let cfg = &ent.config;
-        args.insert("eap", Value::from(cfg.eap.wpa_supplicant_name()));
+        args.insert("eap", Value::from(wpa_eap_name(cfg.eap)));
         args.insert("identity", Value::from(cfg.identity.clone()));
         if let Some(anon) = &cfg.anonymous_identity {
             args.insert("anonymous_identity", Value::from(anon.clone()));
         }
         if let Some(phase2) = cfg.phase2 {
-            args.insert("phase2", Value::from(phase2.wpa_supplicant_phase2()));
+            args.insert("phase2", Value::from(wpa_phase2_value(phase2)));
         }
         if let Some(blob) = &blobs.ca_cert {
             args.insert("ca_cert", Value::from(format!("blob://{blob}")));

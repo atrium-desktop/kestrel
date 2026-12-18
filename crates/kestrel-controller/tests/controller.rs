@@ -1212,6 +1212,13 @@ async fn hotspot_suspends_station_binds_nat_and_restores_on_stop() {
         env.handle.p2p().start_group(&env.wlan0, None, false).await,
         Err(ControllerError::Busy(_))
     ));
+    assert!(matches!(
+        env.handle
+            .p2p()
+            .find(&env.wlan0, Duration::from_secs(30))
+            .await,
+        Err(ControllerError::Busy(_))
+    ));
 
     env.handle.hotspot().stop(&env.wlan0).await.unwrap();
     eventually("hotspot stopped", || async {

@@ -5,11 +5,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use kestrel_ports::PortResult;
 use kestrel_ports::store::StateStore;
-use kestrel_ports::{PortError, PortResult};
 use serde::{Deserialize, Serialize};
 
-use crate::atomic::{ensure_private_dir, read_regular_string, sync_dir, write_atomic};
+use crate::atomic::{
+    ensure_private_dir, io_error, join_error, read_regular_string, sync_dir, write_atomic,
+};
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_STATE_BYTES: u64 = 64 * 1024;
@@ -92,17 +94,6 @@ impl StateFile {
         .map_err(io::Error::other)?;
         write_atomic(&self.path, text.as_bytes())
     }
-}
-
-fn io_error(error: &io::Error) -> PortError {
-    match error.kind() {
-        io::ErrorKind::PermissionDenied => PortError::PermissionDenied(error.to_string()),
-        _ => PortError::Backend(error.to_string()),
-    }
-}
-
-fn join_error(error: &tokio::task::JoinError) -> PortError {
-    PortError::Backend(format!("storage task failed: {error}"))
 }
 
 #[async_trait]

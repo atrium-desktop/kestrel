@@ -38,15 +38,6 @@ impl EapMethod {
         }
     }
 
-    pub const fn wpa_supplicant_name(self) -> &'static str {
-        match self {
-            Self::Tls => "TLS",
-            Self::Peap => "PEAP",
-            Self::Ttls => "TTLS",
-            Self::Pwd => "PWD",
-        }
-    }
-
     pub const fn uses_phase2(self) -> bool {
         matches!(self, Self::Peap | Self::Ttls)
     }
@@ -94,16 +85,6 @@ impl Phase2Auth {
             other => Err(ModelError::InvalidEnterprise(format!(
                 "unsupported phase2 auth {other:?}"
             ))),
-        }
-    }
-
-    pub const fn wpa_supplicant_phase2(self) -> &'static str {
-        match self {
-            Self::Mschapv2 => "auth=MSCHAPV2",
-            Self::Pap => "auth=PAP",
-            Self::Chap => "auth=CHAP",
-            Self::Mschap => "auth=MSCHAP",
-            Self::Gtc => "auth=GTC",
         }
     }
 }

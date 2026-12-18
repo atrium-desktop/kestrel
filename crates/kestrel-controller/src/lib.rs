@@ -26,7 +26,9 @@ mod snapshot;
 mod station;
 mod subnet;
 
-pub use config::{ControllerConfig, HotspotConfig, SessionConfig, StationConfig};
+pub use config::{
+    ControllerConfig, HotspotConfig, SessionConfig, StationConfig, default_p2p_device_name,
+};
 pub use control::{ControllerHandle, HotspotControl, P2pControl, RadioControl, StationControl};
 pub use error::ControllerError;
 pub use kestrel_model::SessionId;

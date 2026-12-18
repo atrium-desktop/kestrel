@@ -7,7 +7,7 @@ use std::fmt;
 use async_trait::async_trait;
 use kestrel_model::{HotspotSecurity, InterfaceName, MacAddress, Secret, Ssid};
 
-use crate::{PortResult, Subscription};
+use crate::{PortError, PortResult, Subscription};
 
 /// Request to start a SoftAP on a wireless device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,8 +41,6 @@ pub enum ApEvent {
         mac: MacAddress,
     },
 }
-
-use crate::PortError;
 
 #[async_trait]
 pub trait ApProvider: Send + Sync + fmt::Debug {

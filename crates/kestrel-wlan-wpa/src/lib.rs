@@ -856,11 +856,6 @@ impl WlanProvider for WpaSupplicant {
         self.remove_owned_networks(&path).await
     }
 
-    async fn link_status(&self, device: &InterfaceName) -> PortResult<LinkStatus> {
-        let path = self.station_path(device)?;
-        self.read_link(&path).await
-    }
-
     async fn sweep(&self) -> PortResult<()> {
         let interfaces: Vec<(OwnedObjectPath, Iface)> = self
             .lock()

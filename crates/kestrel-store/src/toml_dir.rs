@@ -8,7 +8,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::atomic::{
-    ensure_private_dir, read_regular_string, remove_file_durable, sync_dir, write_atomic,
+    ensure_private_dir, io_error, join_error, read_regular_string, remove_file_durable, sync_dir,
+    write_atomic,
 };
 use kestrel_ports::{PortError, PortResult};
 
@@ -145,15 +146,4 @@ fn parse_text<T: DeserializeOwned>(text: &str) -> Result<T, String> {
         return Err(format!("unsupported schema version {}", file.version));
     }
     Ok(file.item)
-}
-
-fn io_error(error: &io::Error) -> PortError {
-    match error.kind() {
-        io::ErrorKind::PermissionDenied => PortError::PermissionDenied(error.to_string()),
-        _ => PortError::Backend(error.to_string()),
-    }
-}
-
-fn join_error(error: &tokio::task::JoinError) -> PortError {
-    PortError::Backend(format!("storage task failed: {error}"))
 }

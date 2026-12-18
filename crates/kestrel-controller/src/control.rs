@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kestrel_model::{
-    GoIntent, HotspotConfig as ModelHotspotConfig, HotspotSecurity, InterfaceName, MacAddress,
-    OnlineState, P2pGroupId, P2pPeer, ProfileId, ProfileSecurity, Secret, SessionId, WpsMethod,
+    GoIntent, HotspotConfig as ModelHotspotConfig, InterfaceName, MacAddress, OnlineState,
+    P2pGroupId, P2pPeer, ProfileId, Secret, SessionId, WpsMethod,
 };
 use kestrel_ports::agent::Agent;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -166,27 +166,8 @@ impl HotspotControl {
     ) -> Result<(), ControllerError> {
         config
             .validate()
+            .and_then(|()| config.validate_secret(secret.as_ref()))
             .map_err(|e| ControllerError::InvalidArgument(e.to_string()))?;
-        if config.security.needs_secret() {
-            let Some(secret) = &secret else {
-                return Err(ControllerError::InvalidArgument(format!(
-                    "{} hotspot requires a passphrase",
-                    config.security
-                )));
-            };
-            let security = match config.security {
-                HotspotSecurity::Open => ProfileSecurity::Open,
-                HotspotSecurity::WpaPersonal => ProfileSecurity::WpaPersonal,
-                HotspotSecurity::Wpa3Personal => ProfileSecurity::Wpa3Personal,
-            };
-            secret
-                .validate_for(security)
-                .map_err(|e| ControllerError::InvalidArgument(e.to_string()))?;
-        } else if secret.is_some() {
-            return Err(ControllerError::InvalidArgument(
-                "open hotspot does not take a passphrase".to_owned(),
-            ));
-        }
         let device = device.clone();
         call(&self.tx, |reply| Request::StartHotspot {
             device,

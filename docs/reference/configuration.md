@@ -47,7 +47,7 @@ Kestrel separates read-only administrator settings (`/etc/kestrel/kestrel.toml`)
 
 | Key | Default | Valid Values / Constraints | Description |
 | :--- | :--- | :--- | :--- |
-| `device_name` | `"Kestrel"` | 1..=32 bytes, no control characters | P2P device name advertised to nearby peers. |
+| `device_name` | host's hostname (fallback `"Kestrel"`) | Optional; 1..=32 bytes, no control characters | P2P device name advertised to nearby peers. When omitted, defaults to `/proc/sys/kernel/hostname` (trimmed, control characters stripped, truncated to ≤32 bytes on a UTF-8 boundary), falling back to `"Kestrel"` if unavailable or empty. |
 | `go_intent` | `7` | `0..=15` | Default Group Owner intent when a D-Bus caller passes `255` to `P2P.Connect`. |
 | `subnet_pool` | `192.168.49.0/24`, `10.49.0.0/24`..`10.49.15.0/24` | Non-empty array of IPv4 CIDRs, prefix length ≤ `/30` | Shared pool of subnets allocated to both P2P Group Owner sessions and SoftAP hotspots. |
 

@@ -231,9 +231,8 @@ pub struct P2pSession {
     peer: Option<MacAddress>,
     /// `None` for an autonomous group (no WPS provisioning).
     method: Option<WpsMethod>,
-    go_intent: GoIntent,
     persistent: bool,
-    reused_group: Option<P2pGroupId>,
+    reused_group: bool,
     state: SessionState,
     held: Vec<SessionHeld>,
     timers: Timers<SessionTimer>,
@@ -262,9 +261,8 @@ impl P2pSession {
             config,
             peer: Some(peer),
             method: Some(method.clone()),
-            go_intent,
             persistent,
-            reused_group: None,
+            reused_group: false,
             state: SessionState::Negotiating { pin: None },
             held: vec![SessionHeld::Negotiation],
             timers: Timers::new(),
@@ -302,9 +300,8 @@ impl P2pSession {
             config,
             peer: None,
             method: None,
-            go_intent: GoIntent::MAX,
             persistent,
-            reused_group: None,
+            reused_group: false,
             state: SessionState::Forming {
                 role: P2pRole::GroupOwner,
             },
@@ -334,9 +331,8 @@ impl P2pSession {
             config,
             peer: Some(peer),
             method: None,
-            go_intent: GoIntent::default(),
             persistent: true,
-            reused_group: Some(group_id),
+            reused_group: true,
             state: SessionState::Negotiating { pin: None },
             held: vec![SessionHeld::Negotiation],
             timers: Timers::new(),
@@ -365,9 +361,8 @@ impl P2pSession {
             config,
             peer: None,
             method: None,
-            go_intent: GoIntent::MAX,
             persistent: true,
-            reused_group: Some(group_id),
+            reused_group: true,
             state: SessionState::Forming {
                 role: P2pRole::GroupOwner,
             },
@@ -394,10 +389,6 @@ impl P2pSession {
 
     pub fn method(&self) -> Option<&WpsMethod> {
         self.method.as_ref()
-    }
-
-    pub const fn go_intent(&self) -> GoIntent {
-        self.go_intent
     }
 
     /// True when this session owns a group it started itself, without a
@@ -553,7 +544,7 @@ impl P2pSession {
         self.held.retain(|held| *held != SessionHeld::Negotiation);
         self.held.push(SessionHeld::Group(group_if.clone()));
         self.held.push(SessionHeld::L3Binding(group_if.clone()));
-        if self.is_autonomous() && self.reused_group.is_none() {
+        if self.is_autonomous() && !self.reused_group {
             // A fresh autonomous GO formed without negotiation has not run WPS.
             // Arm push-button so one client can provision into the group.
             self.out.push(SessionCommand::AuthorizeGroup {

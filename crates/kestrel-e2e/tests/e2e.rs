@@ -6,48 +6,10 @@
 
 use std::time::Duration;
 
-use kestrel_api::client::Client;
 use kestrel_e2e::{
-    Lab, Process, ctl, daemon_config, enabled, fake_control, fake_wpa, kestrel_daemon, wait_for,
+    Lab, Process, block_on, control, ctl, daemon_config, dbus_client, device_state, enabled,
+    fake_calls, fake_wpa, kestrel_daemon, sessions, wait_for,
 };
-use serde_json::{Value, json};
-
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime")
-        .block_on(future)
-}
-
-async fn dbus_client(lab: &Lab) -> Client {
-    let conn = zbus::connection::Builder::address(lab.bus_address().as_str())
-        .user_id(0)
-        .build()
-        .await
-        .expect("dbus connect");
-    Client::new(conn).await.expect("kestrel client")
-}
-
-fn control<T>(lab: &Lab, method: &str, args: &T) -> zbus::Message
-where
-    T: serde::ser::Serialize + zbus::zvariant::DynamicType,
-{
-    block_on(async {
-        fake_control(lab)
-            .await
-            .call_method(method, args)
-            .await
-            .unwrap_or_else(|e| panic!("fake {method}: {e}"))
-    })
-}
-
-fn fake_calls(lab: &Lab) -> Vec<String> {
-    control(lab, "Calls", &())
-        .body()
-        .deserialize()
-        .expect("calls")
-}
 
 fn network_count(lab: &Lab) -> u32 {
     control(lab, "NetworkCount", &())
@@ -61,53 +23,6 @@ fn blob_names(lab: &Lab, device: &str) -> Vec<String> {
         .body()
         .deserialize()
         .expect("blobs")
-}
-
-fn device_state(lab: &Lab, device: &str) -> String {
-    ctl(lab, &["status"], None)
-        .ok()
-        .and_then(|status| {
-            status["devices"]
-                .as_array()?
-                .iter()
-                .find(|d| d["interface"] == device)
-                .and_then(|d| d["state"].as_str().map(str::to_owned))
-        })
-        .unwrap_or_default()
-}
-
-fn sessions(lab: &Lab) -> Vec<Value> {
-    block_on(async {
-        let client = dbus_client(lab).await;
-        let Ok(list) = client.sessions().await else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for s in list {
-            let Ok(state) = s.state().await else { continue };
-            let Ok(role) = s.role().await else { continue };
-            let Ok(peer) = s.peer().await else { continue };
-            let Ok(group_if) = s.group_interface().await else {
-                continue;
-            };
-            let Ok(peer_ip) = s.peer_ip().await else {
-                continue;
-            };
-            let Ok(autonomous) = s.autonomous().await else {
-                continue;
-            };
-            out.push(json!({
-                "path": s.inner().path().as_str(),
-                "state": state,
-                "role": role,
-                "peer": peer,
-                "group_interface": group_if,
-                "peer_ip": peer_ip,
-                "autonomous": autonomous,
-            }));
-        }
-        out
-    })
 }
 
 struct Setup {

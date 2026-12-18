@@ -10,7 +10,7 @@ Enterprise Wi-Fi (802.1X / WPA2-Enterprise / WPA3-Enterprise using EAP-TLS, PEAP
 ## Decision
 
 1. **Managed public certificate store (`CertStore`).**
-   - Public X.509 PEM certificates (CA bundles and client certificates) are imported over D-Bus via `Manager.ImportCertificate(name, pem_bytes) -> o` (the CLI/compositor reads user files locally and sends PEM text over D-Bus) and exported at `/com/hihusky/Kestrel/Certificate/<id>` (`com.hihusky.Kestrel.Certificate`).
+   - Public X.509 PEM certificates (CA bundles and client certificates) are imported over D-Bus via `Manager.ImportCertificate(name, pem) -> o` (the CLI/compositor reads user files locally and sends UTF-8 PEM text over D-Bus) and exported at `/com/hihusky/Kestrel/Certificate/<id>` (`com.hihusky.Kestrel.Certificate`).
    - Certificates are validated on import (valid PEM `CERTIFICATE` block, ASN.1 sequence header, bounded size, SHA-256 fingerprint) and stored atomically (`0600` in `/var/lib/kestrel/certs/`). `Certificate.Delete()` rejects removal with `Busy` while referenced by any saved profile.
 2. **Structured sealed credentials (`ProfileSecrets`).**
    - `SecretStore` is broken cleanly from a single passphrase string to `ProfileSecrets` (`passphrase`, `private_key`, `private_key_password`), stored in a single `systemd-creds` sealed `.cred` file bound to `kestrel-wifi-<uuid>` (`Zeroizing` in memory, redacted in `Debug`, never `Serialize`).

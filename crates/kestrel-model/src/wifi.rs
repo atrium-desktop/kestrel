@@ -145,20 +145,6 @@ impl Security {
             Self::Unknown => "unknown",
         }
     }
-
-    /// The profile security that can join a BSS advertising this security,
-    /// if Kestrel supports it.
-    pub const fn profile_security(self) -> Option<ProfileSecurity> {
-        match self {
-            Self::Open => Some(ProfileSecurity::Open),
-            Self::Owe => Some(ProfileSecurity::Owe),
-            Self::WpaPsk | Self::Wpa2Psk | Self::Wpa2Wpa3 => Some(ProfileSecurity::WpaPersonal),
-            Self::Wpa3Sae => Some(ProfileSecurity::Wpa3Personal),
-            Self::Enterprise => Some(ProfileSecurity::WpaEnterprise),
-            Self::Wpa3Enterprise => Some(ProfileSecurity::Wpa3Enterprise),
-            Self::Wep | Self::Unknown => None,
-        }
-    }
 }
 
 impl fmt::Display for Security {
@@ -305,15 +291,6 @@ impl OnlineState {
             Self::Unknown => "unknown",
             Self::Partial => "partial",
             Self::Online => "online",
-        }
-    }
-
-    pub fn from_networkd(value: Option<&str>) -> Self {
-        match value {
-            Some("online") => Self::Online,
-            Some("partial") => Self::Partial,
-            Some("offline") | None => Self::Offline,
-            Some(_) => Self::Unknown,
         }
     }
 }

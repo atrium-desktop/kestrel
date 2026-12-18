@@ -59,28 +59,31 @@ impl WpaSupplicant {
     }
 
     pub(crate) async fn read_peer(&self, path: &OwnedObjectPath) -> Option<P2pPeer> {
-        let props_proxy = self
-            .proxy(path.as_str(), "org.freedesktop.DBus.Properties")
+        // Read only the individual properties we need instead of calling
+        // `Properties.GetAll(PEER)`: upstream `wpa_supplicant`'s
+        // `wpas_dbus_getter_p2p_peer_groups` aborts in `libdbus`
+        // (`_dbus_check_is_valid_path`) when `GetAll` runs while a new P2P
+        // group interface is coming up before its D-Bus group object path is
+        // registered, crashing `wpa_supplicant` and dropping station Wi-Fi.
+        let peer_proxy = self.proxy(path.as_str(), PEER).await.ok()?;
+        // Probe `DeviceName` first: every live Peer object exposes it (even if
+        // empty), so an error means the peer disappeared before we could read
+        // it and we must not synthesize a ghost peer from the object path.
+        let name = peer_proxy.get_property::<String>("DeviceName").await.ok()?;
+        let address = peer_proxy
+            .get_property::<Vec<u8>>("DeviceAddress")
             .await
-            .ok()?;
-        let reply = props_proxy.call_method("GetAll", &(PEER,)).await.ok()?;
-        let props: HashMap<String, zbus::OwnedVariant> = reply.body().deserialize().ok()?;
-        let address = props
-            .get("DeviceAddress")
-            .and_then(|v| Vec::<u8>::try_from(v.clone()).ok())
+            .ok()
             .and_then(|bytes| mac_from_bytes(&bytes))
             .or_else(|| peer_address(path))?;
-        let name = props
-            .get("DeviceName")
-            .and_then(|v| String::try_from(v.clone()).ok())
-            .unwrap_or_default();
-        let device_type = props
-            .get("PrimaryDeviceType")
-            .and_then(|v| Vec::<u8>::try_from(v.clone()).ok())
+        let device_type = peer_proxy
+            .get_property::<Vec<u8>>("PrimaryDeviceType")
+            .await
+            .ok()
             .and_then(|bytes| format_device_type(&bytes));
-        let raw_ies = props
-            .get("IEs")
-            .and_then(|v| Vec::<u8>::try_from(v.clone()).ok())
+        let raw_ies = peer_proxy
+            .get_property::<Vec<u8>>("IEs")
+            .await
             .unwrap_or_default();
         let wfd_subelements = extract_wfd_subelements(&raw_ies);
         Some(P2pPeer {
@@ -213,18 +216,6 @@ impl P2pProvider for WpaSupplicant {
             .await
             .map(|_| ())
             .map_err(dbus_error)
-    }
-
-    async fn peers(&self, device: &InterfaceName) -> PortResult<Vec<P2pPeer>> {
-        let base = self.p2p_path(device)?;
-        let prefix = format!("{}/", base.as_str());
-        Ok(self
-            .lock()
-            .peers
-            .iter()
-            .filter(|(path, _)| path.as_str().starts_with(&prefix))
-            .map(|(_, peer)| peer.clone())
-            .collect())
     }
 
     async fn connect(

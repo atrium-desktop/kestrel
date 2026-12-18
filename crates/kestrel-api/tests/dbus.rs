@@ -937,15 +937,15 @@ async fn wfd_subelements_limit_and_p2p_group_change_propagation() {
     // Updating the group in catalog propagates CatalogEvent::P2pGroupChanged to D-Bus.
     let peer = MacAddress::from_octets([2, 0, 0, 0, 0, 0x88]);
     env.catalog
-        .save_formed_p2p_group(
-            P2pRole::GroupOwner,
-            Ssid::new("DIRECT-sync").unwrap(),
-            go,
-            Some(peer),
-            "DIRECT-sync".into(),
-            kestrel_model::Secret::new("group-psk-2"),
-            1_750_000_000,
-        )
+        .save_formed_p2p_group(kestrel_catalog::FormedP2pGroup {
+            role: P2pRole::GroupOwner,
+            ssid: Ssid::new("DIRECT-sync").unwrap(),
+            go_address: go,
+            peer: Some(peer),
+            fallback_name: "DIRECT-sync".into(),
+            psk: kestrel_model::Secret::new("group-psk-2"),
+            at: 1_750_000_000,
+        })
         .await
         .unwrap();
     eventually("persistent group updated", || async {

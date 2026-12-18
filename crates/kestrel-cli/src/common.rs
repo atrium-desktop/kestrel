@@ -215,7 +215,7 @@ pub(crate) fn profile_autoconnect(settings: &ProfileSettings) -> bool {
     setting_bool(settings, "autoconnect").unwrap_or(true)
 }
 
-pub(crate) fn prompt_secret_with(prompt: &str, label: &str) -> CliResult<Zeroizing<String>> {
+fn prompt_secret_with(prompt: &str, label: &str) -> CliResult<Zeroizing<String>> {
     let secret = Zeroizing::new(
         rpassword::prompt_password(prompt)
             .map_err(|error| CliError::runtime(format!("cannot read {label}: {error}")))?,
@@ -257,11 +257,7 @@ pub(crate) fn stdin_secret() -> CliResult<Zeroizing<String>> {
     stdin_secret_labeled("passphrase")
 }
 
-pub(crate) fn read_bounded_reader(
-    reader: impl Read,
-    max_bytes: usize,
-    source: &str,
-) -> CliResult<String> {
+fn read_bounded_reader(reader: impl Read, max_bytes: usize, source: &str) -> CliResult<String> {
     let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
     let mut buf = Vec::new();
     reader
@@ -294,7 +290,7 @@ pub(crate) fn secret_bundle(passphrase: Option<&str>) -> SecretBundle {
 }
 
 /// Prompts for confirmation on stderr so stdout remains clean for pipelines.
-pub(crate) fn confirm(prompt: &str) -> bool {
+fn confirm(prompt: &str) -> bool {
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
@@ -584,10 +580,7 @@ pub(crate) fn put_setting(
 }
 
 /// Finds a certificate by id, id prefix, or name.
-pub(crate) async fn resolve_certificate(
-    client: &Client,
-    query: &str,
-) -> CliResult<OwnedObjectPath> {
+async fn resolve_certificate(client: &Client, query: &str) -> CliResult<OwnedObjectPath> {
     let mut matches: Vec<OwnedObjectPath> = Vec::new();
     for certificate in client.certificates().await? {
         let id = certificate.id().await?;

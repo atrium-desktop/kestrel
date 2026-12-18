@@ -201,11 +201,21 @@ async fn quarantine(path: &Path, reason: &PortError) {
     );
     let src = path.to_owned();
     let dst = invalid;
-    let _ = tokio::task::spawn_blocking(move || {
-        if std::fs::rename(&src, &dst).is_ok()
-            && let Some(parent) = src.parent().filter(|p| !p.as_os_str().is_empty())
-        {
-            let _ = sync_dir(parent);
+    let _ = tokio::task::spawn_blocking(move || match std::fs::rename(&src, &dst) {
+        Ok(()) => {
+            if let Some(parent) = src.parent().filter(|p| !p.as_os_str().is_empty())
+                && let Err(error) = sync_dir(parent)
+            {
+                tracing::warn!(dir = %parent.display(), %error, "failed to sync directory after quarantining credential");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                file = %src.display(),
+                moved_to = %dst.display(),
+                %error,
+                "failed to quarantine unsealable credential"
+            );
         }
     })
     .await;

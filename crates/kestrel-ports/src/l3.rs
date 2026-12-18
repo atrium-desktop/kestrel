@@ -14,7 +14,7 @@ use kestrel_model::{InterfaceName, IpNet, Ipv4Net, Ipv6Mode, MacAddress, OnlineS
 
 use crate::{PortResult, Subscription};
 
-/// Serve addresses on a link: the P2P Group Owner role, and later SoftAP.
+/// Serve addresses on a link: used by the P2P Group Owner role and SoftAP hotspots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedSubnet {
     /// Our address on the link, with the subnet prefix.
@@ -103,8 +103,6 @@ pub trait L3Provider: Send + Sync + fmt::Debug {
 
     /// Withdraws Kestrel's intent for a link. Idempotent.
     async fn unbind(&self, link: &InterfaceName) -> PortResult<()>;
-
-    async fn status(&self, link: &InterfaceName) -> PortResult<L3Status>;
 
     /// Every IP network configured on the host, for conflict-free subnet
     /// allocation.

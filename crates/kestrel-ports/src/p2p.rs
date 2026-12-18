@@ -123,8 +123,6 @@ pub trait P2pProvider: Send + Sync + fmt::Debug {
 
     async fn stop_find(&self, device: &InterfaceName) -> PortResult<()>;
 
-    async fn peers(&self, device: &InterfaceName) -> PortResult<Vec<P2pPeer>>;
-
     /// Starts GO negotiation (or answers a peer's request). Returns the PIN
     /// the backend generated for [`WpsMethod::DisplayPin`].
     async fn connect(

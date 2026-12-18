@@ -57,7 +57,7 @@ Each machine is a struct with `handle(now, input) -> Vec<Command>`:
 - **Rollback is data.** A machine records each resource it holds
   (association, L3 binding, negotiation, group) in order. Every exit path
   releases them in reverse. Property tests feed random event sequences
-  (512 station cases, 1,024 session cases per run). They check that nothing
+  (512 station cases, 1,536 P2P session cases, and 512 hotspot cases per run). They check that nothing
   is ever held twice, that L3 is never bound without L2, that resources are
   released in order, and that an idle or closed machine holds nothing.
 

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Profile and secret persistence for Kestrel"
+description = "Profile, certificate, P2P group, radio state, and secret persistence for Kestrel"
 
 [dependencies]
 async-trait.workspace = true
@@ -20,7 +20,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

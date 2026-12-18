@@ -884,11 +884,6 @@ impl WlanProvider for Iwd {
         }
     }
 
-    async fn link_status(&self, device: &InterfaceName) -> PortResult<LinkStatus> {
-        let station = self.station_path(device)?;
-        self.read_link(&station).await
-    }
-
     async fn sweep(&self) -> PortResult<()> {
         if let Ok(objects) = self.objects().await {
             for (path, interfaces) in &objects {

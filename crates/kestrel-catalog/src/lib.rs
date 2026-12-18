@@ -48,6 +48,18 @@ pub enum SecretUpdate {
     Clear,
 }
 
+/// Parameters describing a newly formed persistent Wi-Fi Direct group.
+#[derive(Debug, Clone)]
+pub struct FormedP2pGroup {
+    pub role: P2pRole,
+    pub ssid: Ssid,
+    pub go_address: MacAddress,
+    pub peer: Option<MacAddress>,
+    pub fallback_name: String,
+    pub psk: Secret,
+    pub at: u64,
+}
+
 /// Notifications emitted when catalog assets change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogEvent {
@@ -270,13 +282,23 @@ impl Catalog {
                 Ok(Some(mut existing)) if existing.private_key.is_some() => {
                     existing.private_key_password = Some(secret);
                     match existing.validate_for(&profile) {
-                        Ok(()) => self
+                        Ok(()) => match self
                             .inner
                             .stores
                             .secrets
                             .set(SecretKey::Profile(profile_id), &existing)
                             .await
-                            .is_ok(),
+                        {
+                            Ok(()) => true,
+                            Err(error) => {
+                                tracing::error!(
+                                    profile = %profile_id,
+                                    %error,
+                                    "cannot store private key password"
+                                );
+                                false
+                            }
+                        },
                         Err(error) => {
                             tracing::warn!(
                                 profile = %profile_id,
@@ -596,17 +618,19 @@ impl Catalog {
     // ----- persistent P2P groups ----------------------------------------
 
     /// Saves or updates a formed persistent Wi-Fi Direct group and seals its PSK.
-    #[allow(clippy::too_many_arguments)]
     pub async fn save_formed_p2p_group(
         &self,
-        role: P2pRole,
-        ssid: Ssid,
-        go_address: MacAddress,
-        peer: Option<MacAddress>,
-        fallback_name: String,
-        psk: Secret,
-        at: u64,
+        formed: FormedP2pGroup,
     ) -> Result<P2pGroupProfile, CatalogError> {
+        let FormedP2pGroup {
+            role,
+            ssid,
+            go_address,
+            peer,
+            fallback_name,
+            psk,
+            at,
+        } = formed;
         let _guard = self.inner.write_lock.lock().await;
         let existing = self
             .read_data()
@@ -843,30 +867,30 @@ mod tests {
         let peer_addr = MacAddress::from_octets([2, 0, 0, 0, 0, 2]);
 
         let first = catalog
-            .save_formed_p2p_group(
-                P2pRole::GroupOwner,
-                ssid.clone(),
-                go_addr,
-                None,
-                String::new(),
-                Secret::new("passphrase123"),
-                100,
-            )
+            .save_formed_p2p_group(FormedP2pGroup {
+                role: P2pRole::GroupOwner,
+                ssid: ssid.clone(),
+                go_address: go_addr,
+                peer: None,
+                fallback_name: String::new(),
+                psk: Secret::new("passphrase123"),
+                at: 100,
+            })
             .await
             .unwrap();
         assert_eq!(first.name, "DIRECT-xy");
         assert_eq!(first.peer, None);
 
         let second = catalog
-            .save_formed_p2p_group(
-                P2pRole::GroupOwner,
+            .save_formed_p2p_group(FormedP2pGroup {
+                role: P2pRole::GroupOwner,
                 ssid,
-                go_addr,
-                Some(peer_addr),
-                "Living Room TV".to_owned(),
-                Secret::new("passphrase456"),
-                200,
-            )
+                go_address: go_addr,
+                peer: Some(peer_addr),
+                fallback_name: "Living Room TV".to_owned(),
+                psk: Secret::new("passphrase456"),
+                at: 200,
+            })
             .await
             .unwrap();
         assert_eq!(second.id, first.id);

@@ -541,14 +541,17 @@ impl Station {
         let Some(profile) = self.state.profile() else {
             return;
         };
-        if self.profiles.get(&profile).is_none_or(|p| &p.ssid != ssid) {
+        let Some(target) = self.profiles.get(&profile) else {
+            return;
+        };
+        if &target.ssid != ssid {
             // A stale event from a previous association.
             return;
         }
+        let managed = target.l3.is_managed();
         match self.state {
             StationState::Associating { .. } => {
                 self.timers.cancel(StationTimer::Associate);
-                let managed = self.profiles[&profile].l3.is_managed();
                 if managed {
                     self.held.push(Held::L3Binding);
                     self.pending_bssid = bssid;

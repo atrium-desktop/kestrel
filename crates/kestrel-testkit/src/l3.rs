@@ -182,15 +182,6 @@ impl L3Provider for FakeL3 {
         Ok(())
     }
 
-    async fn status(&self, link: &InterfaceName) -> PortResult<L3Status> {
-        Ok(self
-            .lock()
-            .statuses
-            .get(link)
-            .cloned()
-            .unwrap_or_else(L3Status::pending))
-    }
-
     async fn addresses_in_use(&self) -> PortResult<Vec<IpNet>> {
         let state = self.lock();
         let mut in_use = state.in_use.clone();

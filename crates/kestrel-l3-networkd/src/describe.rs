@@ -39,7 +39,7 @@ pub fn parse_link_status(json: &Value, expected_unit: &Path) -> L3Status {
         "failed" => L3Phase::Failed("networkd failed to configure the link".to_owned()),
         _ => L3Phase::Pending,
     };
-    let online = OnlineState::from_networkd(json.get("OnlineState").and_then(Value::as_str));
+    let online = parse_online_state(json.get("OnlineState").and_then(Value::as_str));
     L3Status {
         phase,
         addresses: addresses(json),
@@ -58,6 +58,15 @@ pub(crate) fn all_addresses(manager: &Value) -> Vec<IpNet> {
         .and_then(Value::as_array)
         .map(|links| links.iter().flat_map(addresses).collect())
         .unwrap_or_default()
+}
+
+fn parse_online_state(value: Option<&str>) -> OnlineState {
+    match value {
+        Some("online") => OnlineState::Online,
+        Some("partial") => OnlineState::Partial,
+        Some("offline") | None => OnlineState::Offline,
+        Some(_) => OnlineState::Unknown,
+    }
 }
 
 fn bytes(value: Option<&Value>) -> Option<Vec<u8>> {

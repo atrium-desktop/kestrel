@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use kestrel_catalog::Catalog;
 use kestrel_machines::p2p::{L3Request, SessionCommand, SessionCommandKind};
 use kestrel_model::{
-    FailureReason, InterfaceName, Ipv6Mode, MacAddress, P2pGroupId, P2pGroupProfile, P2pRole,
-    Secret, SecretKey, SessionId, Ssid,
+    FailureReason, InterfaceName, Ipv6Mode, MacAddress, P2pGroupId, P2pGroupProfile, Secret,
+    SecretKey, SessionId,
 };
 use kestrel_ports::l3::{L3Intent, L3Provider};
 use kestrel_ports::p2p::{P2pConnectRequest, P2pGroupRequest, P2pProvider, PersistentGroupConnect};
@@ -453,30 +453,12 @@ fn lookup_group(
     None
 }
 
-pub(crate) struct FormedGroup {
-    pub(crate) role: P2pRole,
-    pub(crate) ssid: Ssid,
-    pub(crate) go_address: MacAddress,
-    pub(crate) peer: Option<MacAddress>,
-    pub(crate) fallback_name: String,
-    pub(crate) psk: Secret,
-    pub(crate) at: u64,
-}
-
-pub(crate) fn spawn_save_persistent_group(catalog: Catalog, group: FormedGroup) {
+pub(crate) fn spawn_save_persistent_group(
+    catalog: Catalog,
+    group: kestrel_catalog::FormedP2pGroup,
+) {
     tokio::spawn(async move {
-        if let Err(error) = catalog
-            .save_formed_p2p_group(
-                group.role,
-                group.ssid,
-                group.go_address,
-                group.peer,
-                group.fallback_name,
-                group.psk,
-                group.at,
-            )
-            .await
-        {
+        if let Err(error) = catalog.save_formed_p2p_group(group).await {
             tracing::warn!(%error, "cannot save persistent P2P group");
         }
     });
