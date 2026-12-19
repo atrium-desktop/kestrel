@@ -1,11 +1,23 @@
 # Roadmap
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 A milestone is done when its code, tests (unit, property, adapter, API, e2e
 where applicable), and docs are complete. Anything that needs real radios is
 marked **needs hardware** until [the hardware gate](docs/hardware-validation.md)
 has been run with evidence kept.
+
+## v0.0.8: P2P same-channel 5 GHz preference and automatic fallback (done)
+
+- Pass the station's current non-DFS 5 GHz channel (UNII-1: 36–48, UNII-3:
+  149–165) as the preferred `frequency` on `P2pConnectRequest` and
+  `wpa_supplicant` P2P `Connect` calls for same-channel concurrency without CAC.
+- Automatically fall back once to a frequency-unconstrained P2P connect on
+  either synchronous backend rejection or asynchronous GO negotiation failure,
+  clearing the pending fallback once superseded, accepted via fallback, or
+  negotiation finishes.
+- Add unit and controller tests covering non-DFS 5 GHz channel filtering and
+  both synchronous and asynchronous fallback paths.
 
 ## v0.0.7: Pre-production hardening, hostname P2P default, and architecture consolidation (done)
 
