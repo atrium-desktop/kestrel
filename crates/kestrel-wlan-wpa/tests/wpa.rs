@@ -281,6 +281,7 @@ async fn p2p_discovery_negotiation_and_group_lifecycle() {
                 method: WpsMethod::DisplayPin,
                 go_intent: GoIntent::MAX,
                 persistent: false,
+                frequency: None,
             },
         )
         .await

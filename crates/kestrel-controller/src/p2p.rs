@@ -245,11 +245,44 @@ async fn execute_connect(
         method = request.method.as_str(),
         go_intent = request.go_intent.get(),
         persistent = request.persistent,
+        frequency = ?request.frequency,
         "starting P2P connection"
     );
     match p2p.connect(device, request).await {
         Ok(pin) => {
-            let _ = ctx.tx.send(Msg::SessionConnectAccepted { id, pin });
+            let _ = ctx.tx.send(Msg::SessionConnectAccepted {
+                id,
+                pin,
+                used_fallback: false,
+            });
+        }
+        Err(error) if request.frequency.is_some() => {
+            tracing::warn!(
+                %device,
+                frequency = ?request.frequency,
+                %error,
+                "P2P connect rejected preferred frequency; retrying without frequency hint"
+            );
+            let mut fallback = request.clone();
+            fallback.frequency = None;
+            match p2p.connect(device, &fallback).await {
+                Ok(pin) => {
+                    let _ = ctx.tx.send(Msg::SessionConnectAccepted {
+                        id,
+                        pin,
+                        used_fallback: true,
+                    });
+                }
+                Err(fallback_error) => {
+                    tracing::warn!(%device, error = %fallback_error, "P2P connect failed");
+                    fail(
+                        &ctx.tx,
+                        id,
+                        SessionCommandKind::Connect,
+                        fallback_error.into(),
+                    );
+                }
+            }
         }
         Err(error) => {
             tracing::warn!(%device, %error, "P2P connect failed");
@@ -338,11 +371,24 @@ async fn execute_start_persistent_group(
     }
 }
 
+/// Return `frequency` if it is a standard non-DFS 5 GHz 20 MHz channel
+/// (UNII-1: 36-48, UNII-3: 149-165) safe for same-channel P2P GO concurrency
+/// without CAC.
+pub(crate) fn preferred_non_dfs_5ghz(frequency: Option<u32>) -> Option<u32> {
+    frequency.filter(|&freq| {
+        matches!(
+            freq,
+            5180 | 5200 | 5220 | 5240 | 5745 | 5765 | 5785 | 5805 | 5825
+        )
+    })
+}
+
 pub(crate) fn plan_job(
     catalog: &Catalog,
     tx: &mpsc::UnboundedSender<Msg>,
     id: SessionId,
     device: &InterfaceName,
+    preferred_frequency: Option<u32>,
     command: SessionCommand,
 ) -> Option<SessionJob> {
     let device = device.clone();
@@ -360,6 +406,7 @@ pub(crate) fn plan_job(
                 method,
                 go_intent,
                 persistent,
+                frequency: preferred_frequency,
             },
         }),
         SessionCommand::StartGroup {
@@ -462,4 +509,26 @@ pub(crate) fn spawn_save_persistent_group(
             tracing::warn!(%error, "cannot save persistent P2P group");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preferred_non_dfs_5ghz;
+
+    #[test]
+    fn preferred_frequency_only_selects_non_dfs_5ghz() {
+        assert_eq!(preferred_non_dfs_5ghz(None), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(2412)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(2462)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(5180)), Some(5180));
+        assert_eq!(preferred_non_dfs_5ghz(Some(5181)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(5240)), Some(5240));
+        assert_eq!(preferred_non_dfs_5ghz(Some(5260)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(5500)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(5720)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(5745)), Some(5745));
+        assert_eq!(preferred_non_dfs_5ghz(Some(5750)), None);
+        assert_eq!(preferred_non_dfs_5ghz(Some(5825)), Some(5825));
+        assert_eq!(preferred_non_dfs_5ghz(Some(5955)), None);
+    }
 }

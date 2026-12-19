@@ -18,6 +18,10 @@ pub struct P2pConnectRequest {
     pub method: WpsMethod,
     pub go_intent: GoIntent,
     pub persistent: bool,
+    /// Optional preferred operating channel in MHz (e.g. station's non-DFS
+    /// 5 GHz frequency for same-channel concurrency). `None` lets the backend
+    /// choose automatically.
+    pub frequency: Option<u32>,
 }
 
 /// Parameters for starting a group as owner without GO negotiation

@@ -231,6 +231,11 @@ impl P2pProvider for WpaSupplicant {
         args.insert("go_intent", Value::from(i32::from(request.go_intent.get())));
         args.insert("persistent", Value::from(request.persistent));
         args.insert("join", Value::from(false));
+        if let Some(frequency) = request.frequency {
+            let frequency = i32::try_from(frequency)
+                .map_err(|_| PortError::InvalidArgument("frequency out of range".to_owned()))?;
+            args.insert("frequency", Value::from(frequency));
+        }
         if let WpsMethod::EnterPin(pin) = &request.method {
             args.insert("pin", Value::from(pin.as_str().to_owned()));
         }

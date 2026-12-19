@@ -703,6 +703,139 @@ async fn client_role_runs_a_dhcp_client_on_the_group_interface() {
 }
 
 #[tokio::test]
+async fn p2p_connect_prefers_station_5ghz_and_falls_back_on_negotiation_failure() {
+    let profile = home();
+    let pid = profile.id;
+    let env = start_with(vec![profile], |wlan, _, secrets| {
+        let mut ap = bss("home");
+        ap.frequency = 5180;
+        wlan.set_visible(vec![ap]);
+        secrets.insert(pid, "correct horse battery staple");
+    })
+    .await;
+    wait_connected(&env).await;
+    let mut notifications = env.handle.subscribe();
+    let id = env
+        .handle
+        .p2p()
+        .connect(&env.wlan0, PEER, WpsMethod::PushButton, None, false)
+        .await
+        .unwrap();
+    eventually("first p2p connect uses 5180", || async {
+        env.wlan.calls().iter().any(|c| {
+            matches!(
+                c,
+                WlanCall::P2pConnect {
+                    frequency: Some(5180),
+                    ..
+                }
+            )
+        })
+    })
+    .await;
+    env.wlan.emit_p2p(&P2pEvent::GoNegotiationFailed {
+        device: env.wlan0.clone(),
+        status: 9,
+    });
+    eventually("fallback p2p connect clears frequency", || async {
+        env.wlan.calls().iter().any(|c| {
+            matches!(
+                c,
+                WlanCall::P2pConnect {
+                    frequency: None,
+                    ..
+                }
+            )
+        })
+    })
+    .await;
+    // A second GO negotiation failure must close the session instead of looping.
+    env.wlan.emit_p2p(&P2pEvent::GoNegotiationFailed {
+        device: env.wlan0.clone(),
+        status: 9,
+    });
+    let failure = loop {
+        match notifications.recv().await.unwrap() {
+            ControllerEvent::SessionChanged(s) if s.id == id && s.state == "closed" => {
+                break s.failure;
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(failure, Some(FailureReason::NegotiationFailed(9)));
+    let freqs: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            WlanCall::P2pConnect { frequency, .. } => Some(frequency),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(freqs, vec![Some(5180), None]);
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn p2p_connect_sync_rejection_clears_async_fallback() {
+    let profile = home();
+    let pid = profile.id;
+    let env = start_with(vec![profile], |wlan, _, secrets| {
+        let mut ap = bss("home");
+        ap.frequency = 5745;
+        wlan.set_visible(vec![ap]);
+        secrets.insert(pid, "correct horse battery staple");
+    })
+    .await;
+    wait_connected(&env).await;
+    env.wlan
+        .fail_next_connect(PortError::Backend("frequency unsupported".to_owned()));
+    let mut notifications = env.handle.subscribe();
+    let id = env
+        .handle
+        .p2p()
+        .connect(&env.wlan0, PEER, WpsMethod::PushButton, None, false)
+        .await
+        .unwrap();
+    eventually("sync fallback connects without frequency", || async {
+        env.wlan.calls().iter().any(|c| {
+            matches!(
+                c,
+                WlanCall::P2pConnect {
+                    frequency: None,
+                    ..
+                }
+            )
+        })
+    })
+    .await;
+    env.wlan.emit_p2p(&P2pEvent::GoNegotiationFailed {
+        device: env.wlan0.clone(),
+        status: 9,
+    });
+    let failure = loop {
+        match notifications.recv().await.unwrap() {
+            ControllerEvent::SessionChanged(s) if s.id == id && s.state == "closed" => {
+                break s.failure;
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(failure, Some(FailureReason::NegotiationFailed(9)));
+    let freqs: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            WlanCall::P2pConnect { frequency, .. } => Some(frequency),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(freqs, vec![Some(5745), None]);
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
 async fn negotiation_failure_is_reported_and_cancelled() {
     let env = start_with(vec![], |_, _, _| {}).await;
     let mut notifications = env.handle.subscribe();

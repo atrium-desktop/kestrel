@@ -48,6 +48,7 @@ pub enum WlanCall {
         method: &'static str,
         go_intent: u8,
         persistent: bool,
+        frequency: Option<u32>,
     },
     P2pStartGroup {
         device: InterfaceName,
@@ -484,6 +485,7 @@ impl P2pProvider for FakeWlan {
             method: request.method.as_str(),
             go_intent: request.go_intent.get(),
             persistent: request.persistent,
+            frequency: request.frequency,
         });
         if let Some(error) = self.lock().fail_connect.take() {
             return Err(error);
