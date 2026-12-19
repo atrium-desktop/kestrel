@@ -33,8 +33,14 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Build documentation
         run: cargo doc --workspace --no-deps
-      - name: Build release binaries
-        run: cargo build --release -p kestrel-daemon -p kestrel-cli
+      - name: Check release installation and removal
+        run: |
+          stage=$(mktemp -d)
+          make install DESTDIR="$stage" CARGO_TARGET_DIR="$PWD/target"
+          cmp data/wpa-client.conf "$stage/usr/share/kestrel/wpa-client.conf"
+          diff -r docs "$stage/usr/share/doc/kestrel/docs"
+          make uninstall DESTDIR="$stage"
+          test -z "$(find "$stage" -type f -print -quit)"
 
   msrv:
     name: MSRV (1.89)

@@ -10,7 +10,7 @@ This tutorial walks you from a fresh clone of Kestrel to a working wireless conn
 
 Kestrel coordinates existing Linux daemons rather than replacing them:
 
-- **Build toolchain**: Rust 1.89+ (Edition 2024; see [`rust-toolchain.toml`](../../rust-toolchain.toml)) and `make`.
+- **Build toolchain**: Rust 1.89+ (Edition 2024; see `rust-toolchain.toml`) and `make`.
 - **L3 & DNS**: `systemd-networkd` and `systemd-resolved`.
 - **Credential sealing**: `systemd-creds` (part of `systemd`).
 - **IPC & authorization**: system D-Bus (`dbus`) and `polkit`.

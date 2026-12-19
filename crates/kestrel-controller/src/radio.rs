@@ -13,16 +13,14 @@ use kestrel_machines::TimerToken;
 use kestrel_machines::hotspot::{
     Hotspot, HotspotCommand, HotspotCommandKind, HotspotInput, HotspotTimer,
 };
-use kestrel_machines::p2p::{
-    P2pSession, SessionCommand, SessionCommandKind, SessionInput, SessionState, SessionTimer,
-};
+use kestrel_machines::p2p::{P2pSession, SessionCommand, SessionInput, SessionState, SessionTimer};
 use kestrel_machines::station::{
     Station, StationCommand, StationCommandKind, StationInput, StationState, StationTimer, policy,
 };
 use kestrel_model::{
     FailureReason, GoIntent, HotspotConfig as ModelHotspotConfig, InterfaceName, Ipv4Net,
     MacAddress, OnlineState, P2pGroupId, P2pPeer, P2pRole, ProfileId, Secret, SessionId, Ssid,
-    WifiProfile, WpsMethod, WpsPin,
+    WpsMethod, WpsPin,
 };
 use kestrel_ports::Subscription;
 use kestrel_ports::agent::{Agent, PeerRequest, PinDisplay};
@@ -140,15 +138,13 @@ pub(crate) enum Msg {
         device: InterfaceName,
         gateway: Ipv4Net,
     },
-    SessionFailed {
+    SessionResult {
         id: SessionId,
-        command: SessionCommandKind,
-        reason: FailureReason,
+        input: SessionInput,
     },
     SessionConnectAccepted {
         id: SessionId,
         pin: Option<WpsPin>,
-        used_fallback: bool,
     },
     SecretPromptFinished(ProfileId),
     IncomingAuthorized {
@@ -380,10 +376,6 @@ struct Session {
     incoming: bool,
     machine: P2pSession,
     exec: Executor<SessionJob>,
-    /// When a `Connect` attempted a preferred 5 GHz channel, holds the
-    /// frequency-unconstrained fallback request for one automatic retry on
-    /// asynchronous GO negotiation failure (e.g. a 2.4 GHz-only sink).
-    fallback_connect: Option<kestrel_ports::p2p::P2pConnectRequest>,
 }
 
 struct RadioCoordinator {
@@ -534,27 +526,14 @@ impl RadioCoordinator {
 
     fn device_snapshot(&self, device: &Device) -> DeviceSnapshot {
         let profiles = self.catalog.profiles();
-        let by_id: BTreeMap<ProfileId, &WifiProfile> = profiles.iter().map(|p| (p.id, p)).collect();
         let station = device.station.snapshot();
         let hs = device.hotspot.snapshot();
         let active_profile = station
             .state
             .profile()
-            .and_then(|id| by_id.get(&id).copied());
+            .and_then(|id| profiles.iter().find(|profile| profile.id == id));
         let ssid = active_profile.map(|profile| profile.ssid.clone());
-        let current_bss = match &station.state {
-            StationState::Connected {
-                bssid: Some(bssid), ..
-            } => station.visible.iter().find(|bss| bss.bssid == *bssid),
-            StationState::Connected { bssid: None, .. } => active_profile.and_then(|profile| {
-                station
-                    .visible
-                    .iter()
-                    .filter(|bss| policy::matches(profile, bss))
-                    .max_by_key(|bss| bss.signal)
-            }),
-            _ => None,
-        };
+        let current_bss = device.station.connected_bss();
         let frequency = current_bss.map(|bss| bss.frequency).filter(|&f| f > 0);
         let security = if matches!(station.state, StationState::Connected { .. }) {
             current_bss
@@ -915,7 +894,6 @@ impl RadioCoordinator {
             incoming,
             machine,
             exec: Executor::spawn(self.session_ctx.clone(), run_session_job),
-            fallback_connect: None,
         };
         let snapshot = Self::session_snapshot(id, &session);
         self.sessions.insert(id, session);
@@ -939,12 +917,18 @@ impl RadioCoordinator {
         incoming: bool,
     ) -> Result<SessionId, ControllerError> {
         self.check_session_slot(device)?;
+        let frequency = self
+            .devices
+            .get(device)
+            .and_then(|entry| entry.station.connected_bss())
+            .map(|bss| bss.frequency);
         let (machine, commands) = P2pSession::start_with_options(
             self.config.session.clone(),
             peer,
             method,
             go_intent.unwrap_or(self.config.default_go_intent),
             persistent,
+            p2p::preferred_non_dfs_5ghz(frequency),
         );
         Ok(self.insert_session(device, incoming, machine, commands))
     }
@@ -1042,97 +1026,15 @@ impl RadioCoordinator {
         }
     }
 
-    fn station_frequency(&self, device: &InterfaceName) -> Option<u32> {
-        let entry = self.devices.get(device)?;
-        let station = entry.station.snapshot();
-        let current_bss = match &station.state {
-            StationState::Connected {
-                bssid: Some(bssid), ..
-            } => station.visible.iter().find(|bss| bss.bssid == *bssid),
-            StationState::Connected {
-                bssid: None,
-                profile,
-            } => self
-                .catalog
-                .profiles()
-                .into_iter()
-                .find(|p| p.id == *profile)
-                .and_then(|profile| {
-                    station
-                        .visible
-                        .iter()
-                        .filter(|bss| policy::matches(&profile, bss))
-                        .max_by_key(|bss| bss.signal)
-                }),
-            _ => None,
-        };
-        current_bss.map(|bss| bss.frequency).filter(|&f| f > 0)
-    }
-
     fn session_command(&mut self, id: SessionId, command: SessionCommand) {
-        let Some(device) = self.sessions.get(&id).map(|s| s.device.clone()) else {
-            return;
-        };
-        let preferred_frequency = p2p::preferred_non_dfs_5ghz(self.station_frequency(&device));
-        if let Some(job) = p2p::plan_job(
-            &self.catalog,
-            &self.tx,
-            id,
-            &device,
-            preferred_frequency,
-            command,
-        ) && let Some(session) = self.sessions.get_mut(&id)
+        if let Some(session) = self.sessions.get(&id)
+            && let Some(job) = p2p::plan_job(&self.catalog, &self.tx, id, &session.device, command)
         {
-            if let p2p::SessionJob::Connect { request, .. } = &job
-                && request.frequency.is_some()
-            {
-                let mut fallback = request.clone();
-                fallback.frequency = None;
-                session.fallback_connect = Some(fallback);
-            }
             session.exec.submit(job);
         }
     }
 
-    fn on_go_negotiation_failed(&mut self, device: InterfaceName, status: u8) {
-        let Some(id) = self.session_for_device(&device) else {
-            return;
-        };
-        let fallback = self
-            .sessions
-            .get_mut(&id)
-            .and_then(|session| session.fallback_connect.take());
-        if let Some(request) = fallback
-            && let Some(session) = self.sessions.get(&id)
-            && matches!(
-                session.machine.state(),
-                kestrel_machines::p2p::SessionState::Negotiating { .. }
-            )
-        {
-            tracing::warn!(
-                %device,
-                %status,
-                "P2P GO negotiation failed on preferred 5 GHz channel; retrying automatically"
-            );
-            session.exec.submit(p2p::SessionJob::Connect {
-                id,
-                device,
-                request,
-            });
-        } else {
-            self.session_input(id, SessionInput::GoNegotiationFailed { status });
-        }
-    }
-
-    fn on_session_connect_accepted(
-        &mut self,
-        id: SessionId,
-        pin: Option<WpsPin>,
-        used_fallback: bool,
-    ) {
-        if used_fallback && let Some(session) = self.sessions.get_mut(&id) {
-            session.fallback_connect = None;
-        }
+    fn on_session_connect_accepted(&mut self, id: SessionId, pin: Option<WpsPin>) {
         if let (Some(pin), Some(agent), Some(session)) =
             (pin.clone(), self.agent.clone(), self.sessions.get(&id))
             && let Some(peer) = session.machine.peer()
@@ -1318,14 +1220,13 @@ impl RadioCoordinator {
             } => self.incoming_invitation(device, peer, go_address, persistent),
             P2pEvent::GoNegotiationSucceeded { device, role } => {
                 if let Some(id) = self.session_for_device(&device) {
-                    if let Some(session) = self.sessions.get_mut(&id) {
-                        session.fallback_connect = None;
-                    }
                     self.session_input(id, SessionInput::GoNegotiationSucceeded { role });
                 }
             }
             P2pEvent::GoNegotiationFailed { device, status } => {
-                self.on_go_negotiation_failed(device, status);
+                if let Some(id) = self.session_for_device(&device) {
+                    self.session_input(id, SessionInput::GoNegotiationFailed { status });
+                }
             }
             P2pEvent::PersistentGroupFormed {
                 device,
@@ -1585,23 +1486,8 @@ impl RadioCoordinator {
                     self.emit(ControllerEvent::DeviceChanged(snap));
                 }
             }
-            Msg::SessionFailed {
-                id,
-                command,
-                reason,
-            } => {
-                if command == SessionCommandKind::Connect
-                    && let Some(session) = self.sessions.get_mut(&id)
-                {
-                    session.fallback_connect = None;
-                }
-                self.session_input(id, SessionInput::CommandFailed { command, reason });
-            }
-            Msg::SessionConnectAccepted {
-                id,
-                pin,
-                used_fallback,
-            } => self.on_session_connect_accepted(id, pin, used_fallback),
+            Msg::SessionResult { id, input } => self.session_input(id, input),
+            Msg::SessionConnectAccepted { id, pin } => self.on_session_connect_accepted(id, pin),
             Msg::SecretPromptFinished(profile) => {
                 self.secret_requests.remove(&profile);
             }

@@ -639,3 +639,28 @@ fn editing_profile_to_open_clears_needs_secrets() {
     h.send(StationInput::ProfilesChanged(vec![home.clone()]));
     assert!(!h.station.snapshot().needs_secrets.contains(&home.id));
 }
+
+#[test]
+fn connected_bss_does_not_guess_the_strongest_ap() {
+    let mut station = Station::new(StationConfig::default());
+    let home = profile("home", 0);
+    let id = home.id;
+    station.profiles.insert(id, home);
+    station.state = StationState::Connected {
+        profile: id,
+        bssid: None,
+    };
+    let weak = bss("home", -75);
+    let mut strong = bss("home", -30);
+    strong.bssid = MacAddress::from_octets([2, 0, 0, 0, 0, 2]);
+    strong.frequency = 5180;
+    station.visible.push(weak.clone());
+    assert_eq!(station.connected_bss(), Some(&weak));
+    station.visible.push(strong);
+    assert_eq!(station.connected_bss(), None);
+    station.state = StationState::Connected {
+        profile: id,
+        bssid: Some(weak.bssid),
+    };
+    assert_eq!(station.connected_bss(), Some(&weak));
+}

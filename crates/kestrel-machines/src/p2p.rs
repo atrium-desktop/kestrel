@@ -141,6 +141,7 @@ pub enum SessionInput {
     ConnectAccepted {
         generated_pin: Option<WpsPin>,
     },
+    ChannelRejected(FailureReason),
     GoNegotiationSucceeded {
         role: P2pRole,
     },
@@ -177,6 +178,7 @@ pub enum SessionCommand {
         method: WpsMethod,
         go_intent: GoIntent,
         persistent: bool,
+        frequency: Option<u32>,
     },
     /// Start a group as owner without GO negotiation.
     StartGroup {
@@ -233,6 +235,7 @@ pub struct P2pSession {
     method: Option<WpsMethod>,
     persistent: bool,
     reused_group: bool,
+    retry_intent: Option<GoIntent>,
     state: SessionState,
     held: Vec<SessionHeld>,
     timers: Timers<SessionTimer>,
@@ -247,7 +250,7 @@ impl P2pSession {
         method: WpsMethod,
         go_intent: GoIntent,
     ) -> (Self, Vec<SessionCommand>) {
-        Self::start_with_options(config, peer, method, go_intent, false)
+        Self::start_with_options(config, peer, method, go_intent, false, None)
     }
 
     pub fn start_with_options(
@@ -256,12 +259,14 @@ impl P2pSession {
         method: WpsMethod,
         go_intent: GoIntent,
         persistent: bool,
+        preferred_frequency: Option<u32>,
     ) -> (Self, Vec<SessionCommand>) {
         let mut session = Self {
             config,
             peer: Some(peer),
             method: Some(method.clone()),
             persistent,
+            retry_intent: preferred_frequency.map(|_| go_intent),
             reused_group: false,
             state: SessionState::Negotiating { pin: None },
             held: vec![SessionHeld::Negotiation],
@@ -273,6 +278,7 @@ impl P2pSession {
             method,
             go_intent,
             persistent,
+            frequency: preferred_frequency,
         });
         session.arm(
             SessionTimer::Negotiation,
@@ -301,6 +307,7 @@ impl P2pSession {
             peer: None,
             method: None,
             persistent,
+            retry_intent: None,
             reused_group: false,
             state: SessionState::Forming {
                 role: P2pRole::GroupOwner,
@@ -332,6 +339,7 @@ impl P2pSession {
             peer: Some(peer),
             method: None,
             persistent: true,
+            retry_intent: None,
             reused_group: true,
             state: SessionState::Negotiating { pin: None },
             held: vec![SessionHeld::Negotiation],
@@ -362,6 +370,7 @@ impl P2pSession {
             peer: None,
             method: None,
             persistent: true,
+            retry_intent: None,
             reused_group: true,
             state: SessionState::Forming {
                 role: P2pRole::GroupOwner,
@@ -428,16 +437,14 @@ impl P2pSession {
                     self.arm(SessionTimer::Formation, self.config.formation_timeout);
                 }
             }
+            // Status 7 is P2P_SC_FAIL_NO_COMMON_CHANNELS.
+            SessionInput::ChannelRejected(_) | SessionInput::GoNegotiationFailed { status: 7 }
+                if self.retry_without_frequency() => {}
+            SessionInput::ChannelRejected(reason) => self.fail_before_group(reason),
             SessionInput::GoNegotiationFailed { status } => {
-                if self.before_group() {
-                    self.end(Some(FailureReason::NegotiationFailed(status)));
-                }
+                self.fail_before_group(FailureReason::NegotiationFailed(status));
             }
-            SessionInput::WpsFailed => {
-                if self.before_group() {
-                    self.end(Some(FailureReason::WpsFailed));
-                }
-            }
+            SessionInput::WpsFailed => self.fail_before_group(FailureReason::WpsFailed),
             SessionInput::GroupStarted { group_if, role } => self.group_started(group_if, role),
             SessionInput::GroupFinished { group_if } => self.group_finished(&group_if),
             SessionInput::L3Ready { peer_ip } => match &mut self.state {
@@ -466,11 +473,7 @@ impl P2pSession {
                 SessionCommandKind::Connect
                 | SessionCommandKind::StartGroup
                 | SessionCommandKind::ConnectPersistent
-                | SessionCommandKind::StartPersistentGroup => {
-                    if self.before_group() {
-                        self.end(Some(reason));
-                    }
-                }
+                | SessionCommandKind::StartPersistentGroup => self.fail_before_group(reason),
                 SessionCommandKind::AuthorizeGroup => {
                     if matches!(
                         self.state,
@@ -557,6 +560,33 @@ impl P2pSession {
         });
         self.arm(SessionTimer::L3, self.config.l3_timeout);
         self.state = SessionState::ConfiguringL3 { role, group_if };
+    }
+
+    fn fail_before_group(&mut self, reason: FailureReason) {
+        if self.before_group() {
+            self.end(Some(reason));
+        }
+    }
+
+    // Both failure paths consume the same retry, keeping the original deadline.
+    fn retry_without_frequency(&mut self) -> bool {
+        let (SessionState::Negotiating { pin }, Some(go_intent), Some(peer), Some(method)) = (
+            &mut self.state,
+            self.retry_intent.take(),
+            self.peer,
+            &self.method,
+        ) else {
+            return false;
+        };
+        *pin = None;
+        self.out.push(SessionCommand::Connect {
+            peer,
+            method: method.clone(),
+            go_intent,
+            persistent: self.persistent,
+            frequency: None,
+        });
+        true
     }
 
     /// Releases every held resource in reverse order and closes.

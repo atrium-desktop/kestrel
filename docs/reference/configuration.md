@@ -9,7 +9,7 @@ Kestrel separates read-only administrator settings (`/etc/kestrel/kestrel.toml`)
 - Every table and key is optional. If `/etc/kestrel/kestrel.toml` does not exist, all built-in defaults apply.
 - Field names use `snake_case`; enum values use `kebab-case`.
 - Unknown keys and out-of-range values are rejected at startup before any radio orchestration begins (`deny_unknown_fields`).
-- See [`config.example.toml`](../../config.example.toml) for the canonical template (verified by unit tests to match compiled defaults).
+- See `config.example.toml` in the repository or `/etc/kestrel/kestrel.toml.example` after installation for the canonical template (verified by unit tests to match compiled defaults).
 
 ### `[wireless]`
 

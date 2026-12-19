@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use kestrel_catalog::Catalog;
-use kestrel_machines::p2p::{L3Request, SessionCommand, SessionCommandKind};
+use kestrel_machines::p2p::{L3Request, SessionCommand, SessionCommandKind, SessionInput};
 use kestrel_model::{
     FailureReason, InterfaceName, Ipv6Mode, MacAddress, P2pGroupId, P2pGroupProfile, Secret,
     SecretKey, SessionId,
@@ -87,10 +87,9 @@ fn fail(
     command: SessionCommandKind,
     reason: FailureReason,
 ) {
-    let _ = tx.send(Msg::SessionFailed {
+    let _ = tx.send(Msg::SessionResult {
         id,
-        command,
-        reason,
+        input: SessionInput::CommandFailed { command, reason },
     });
 }
 
@@ -250,39 +249,14 @@ async fn execute_connect(
     );
     match p2p.connect(device, request).await {
         Ok(pin) => {
-            let _ = ctx.tx.send(Msg::SessionConnectAccepted {
-                id,
-                pin,
-                used_fallback: false,
-            });
+            let _ = ctx.tx.send(Msg::SessionConnectAccepted { id, pin });
         }
-        Err(error) if request.frequency.is_some() => {
-            tracing::warn!(
-                %device,
-                frequency = ?request.frequency,
-                %error,
-                "P2P connect rejected preferred frequency; retrying without frequency hint"
-            );
-            let mut fallback = request.clone();
-            fallback.frequency = None;
-            match p2p.connect(device, &fallback).await {
-                Ok(pin) => {
-                    let _ = ctx.tx.send(Msg::SessionConnectAccepted {
-                        id,
-                        pin,
-                        used_fallback: true,
-                    });
-                }
-                Err(fallback_error) => {
-                    tracing::warn!(%device, error = %fallback_error, "P2P connect failed");
-                    fail(
-                        &ctx.tx,
-                        id,
-                        SessionCommandKind::Connect,
-                        fallback_error.into(),
-                    );
-                }
-            }
+        Err(error @ kestrel_ports::PortError::ChannelRejected(_)) => {
+            tracing::warn!(%device, frequency = ?request.frequency, %error, "P2P channel rejected");
+            let _ = ctx.tx.send(Msg::SessionResult {
+                id,
+                input: SessionInput::ChannelRejected(error.into()),
+            });
         }
         Err(error) => {
             tracing::warn!(%device, %error, "P2P connect failed");
@@ -388,7 +362,6 @@ pub(crate) fn plan_job(
     tx: &mpsc::UnboundedSender<Msg>,
     id: SessionId,
     device: &InterfaceName,
-    preferred_frequency: Option<u32>,
     command: SessionCommand,
 ) -> Option<SessionJob> {
     let device = device.clone();
@@ -398,6 +371,7 @@ pub(crate) fn plan_job(
             method,
             go_intent,
             persistent,
+            frequency,
         } => Some(SessionJob::Connect {
             id,
             device,
@@ -406,7 +380,7 @@ pub(crate) fn plan_job(
                 method,
                 go_intent,
                 persistent,
-                frequency: preferred_frequency,
+                frequency,
             },
         }),
         SessionCommand::StartGroup {

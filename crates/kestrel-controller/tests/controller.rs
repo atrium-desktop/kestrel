@@ -735,7 +735,7 @@ async fn p2p_connect_prefers_station_5ghz_and_falls_back_on_negotiation_failure(
     .await;
     env.wlan.emit_p2p(&P2pEvent::GoNegotiationFailed {
         device: env.wlan0.clone(),
-        status: 9,
+        status: 7,
     });
     eventually("fallback p2p connect clears frequency", || async {
         env.wlan.calls().iter().any(|c| {
@@ -777,6 +777,50 @@ async fn p2p_connect_prefers_station_5ghz_and_falls_back_on_negotiation_failure(
 }
 
 #[tokio::test]
+async fn p2p_does_not_retry_permission_denial_as_a_radio_problem() {
+    let profile = home();
+    let pid = profile.id;
+    let env = start_with(vec![profile], |wlan, _, secrets| {
+        let mut ap = bss("home");
+        ap.frequency = 5180;
+        wlan.set_visible(vec![ap]);
+        secrets.insert(pid, "test credential");
+    })
+    .await;
+    wait_connected(&env).await;
+    env.wlan
+        .fail_next_connect(PortError::PermissionDenied("policy".into()));
+    let mut notifications = env.handle.subscribe();
+    let id = env
+        .handle
+        .p2p()
+        .connect(&env.wlan0, PEER, WpsMethod::PushButton, None, false)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let ControllerEvent::SessionChanged(s) = notifications.recv().await.unwrap()
+                && s.id == id
+                && s.state == "closed"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        env.wlan
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, WlanCall::P2pConnect { .. }))
+            .count(),
+        1
+    );
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
 async fn p2p_connect_sync_rejection_clears_async_fallback() {
     let profile = home();
     let pid = profile.id;
@@ -788,8 +832,9 @@ async fn p2p_connect_sync_rejection_clears_async_fallback() {
     })
     .await;
     wait_connected(&env).await;
-    env.wlan
-        .fail_next_connect(PortError::Backend("frequency unsupported".to_owned()));
+    env.wlan.fail_next_connect(PortError::ChannelRejected(
+        "frequency unsupported".to_owned(),
+    ));
     let mut notifications = env.handle.subscribe();
     let id = env
         .handle
@@ -811,7 +856,7 @@ async fn p2p_connect_sync_rejection_clears_async_fallback() {
     .await;
     env.wlan.emit_p2p(&P2pEvent::GoNegotiationFailed {
         device: env.wlan0.clone(),
-        status: 9,
+        status: 7,
     });
     let failure = loop {
         match notifications.recv().await.unwrap() {
@@ -821,7 +866,7 @@ async fn p2p_connect_sync_rejection_clears_async_fallback() {
             _ => {}
         }
     };
-    assert_eq!(failure, Some(FailureReason::NegotiationFailed(9)));
+    assert_eq!(failure, Some(FailureReason::NegotiationFailed(7)));
     let freqs: Vec<_> = env
         .wlan
         .calls()

@@ -106,8 +106,10 @@ The unit runs `kestrel-daemon` as root with **no capabilities**, a syscall
 allow-list, `AF_UNIX` sockets only, and a read-only system except
 `/var/lib/kestrel` and `/run/systemd/network`. `systemd-analyze security`
 rates its exposure 1.3. `scripts/check-system-files.sh`
-re-verifies every file in `data/` and runs the daemon inside the unit's
-sandbox.
+checks the unit, activation, policies and tmpfiles. With a user service
+manager it also exercises the daemon under the supported sandbox options.
+Verify the packaged [P2P channel policy](docs/adr/0013-p2p-client-channels.md)
+on the target radio before deployment.
 
 ## Use
 

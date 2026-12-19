@@ -173,6 +173,7 @@ impl State {
 pub(crate) struct Inner {
     pub(crate) connection: zbus::Connection,
     pub(crate) sysfs: PathBuf,
+    client_config: Option<PathBuf>,
     pub(crate) state: Mutex<State>,
     pub(crate) events: EventBus<WlanEvent>,
     pub(crate) p2p_events: EventBus<P2pEvent>,
@@ -218,7 +219,26 @@ impl WpaSupplicant {
         connection: zbus::Connection,
         sysfs: impl Into<PathBuf>,
     ) -> PortResult<Self> {
+        Self::with_client_config(
+            connection,
+            sysfs,
+            Path::new(
+                option_env!("KESTREL_WPA_CONFIG").unwrap_or("/usr/share/kestrel/wpa-client.conf"),
+            ),
+        )
+        .await
+    }
+
+    /// Supply an administrator-owned supplicant file for newly created interfaces.
+    /// An attached interface keeps its original policy.
+    pub async fn with_client_config(
+        connection: zbus::Connection,
+        sysfs: impl Into<PathBuf>,
+        config: &Path,
+    ) -> PortResult<Self> {
+        let client_config = config.is_file().then(|| config.to_owned());
         let inner = Arc::new(Inner {
+            client_config,
             connection,
             sysfs: sysfs.into(),
             state: Mutex::new(State::default()),
@@ -307,13 +327,26 @@ impl WpaSupplicant {
             .unwrap_or_default();
         let mut paths = Vec::new();
         for ifname in stations {
-            let args: HashMap<&str, Value<'_>> = HashMap::from([
+            let mut args: HashMap<&str, Value<'_>> = HashMap::from([
                 ("Ifname", Value::from(ifname.as_str())),
                 ("Driver", Value::from("nl80211,wext")),
             ]);
-            let reply = match main.call_method("CreateInterface", &(args,)).await {
+            if let Some(config) = self.inner.client_config.as_deref().and_then(Path::to_str) {
+                args.insert("ConfigFile", Value::from(config));
+            }
+            let mut created = main.call_method("CreateInterface", &(&args,)).await;
+            if let Err(error @ zbus::Error::MethodError(name, _, _)) = &created
+                && name.as_str() == "fi.w1.wpa_supplicant1.UnknownError"
+                && args.remove("ConfigFile").is_some()
+            {
+                tracing::warn!(%error, "supplicant interface initialization failed; retrying with provider defaults");
+                created = main.call_method("CreateInterface", &(&args,)).await;
+            }
+            let reply = match created {
                 Ok(reply) => Ok(reply),
-                Err(error) if error.to_string().contains("InterfaceExists") => {
+                Err(zbus::Error::MethodError(name, _, _))
+                    if name.as_str() == "fi.w1.wpa_supplicant1.InterfaceExists" =>
+                {
                     main.call_method("GetInterface", &(ifname.as_str(),)).await
                 }
                 Err(error) => Err(error),

@@ -44,6 +44,15 @@ fn format_device_type(bytes: &[u8]) -> Option<String> {
     ))
 }
 
+fn insert_frequency(args: &mut HashMap<&str, Value<'_>>, frequency: Option<u32>) -> PortResult<()> {
+    if let Some(mhz) = frequency {
+        let value = i32::try_from(mhz)
+            .map_err(|_| PortError::InvalidArgument("frequency out of range".to_owned()))?;
+        args.insert("frequency", Value::from(value));
+    }
+    Ok(())
+}
+
 impl WpaSupplicant {
     /// The object that carries P2P methods for a device: its dedicated
     /// `p2p-dev-*` interface when the driver uses one, else the station.
@@ -231,18 +240,25 @@ impl P2pProvider for WpaSupplicant {
         args.insert("go_intent", Value::from(i32::from(request.go_intent.get())));
         args.insert("persistent", Value::from(request.persistent));
         args.insert("join", Value::from(false));
-        if let Some(frequency) = request.frequency {
-            let frequency = i32::try_from(frequency)
-                .map_err(|_| PortError::InvalidArgument("frequency out of range".to_owned()))?;
-            args.insert("frequency", Value::from(frequency));
-        }
+        insert_frequency(&mut args, request.frequency)?;
         if let WpsMethod::EnterPin(pin) = &request.method {
             args.insert("pin", Value::from(pin.as_str().to_owned()));
         }
         let reply = proxy
             .call_method("Connect", &(args,))
             .await
-            .map_err(dbus_error)?;
+            .map_err(|error| {
+                if let zbus::Error::MethodError(name, _, _) = &error
+                    && matches!(
+                        name.as_str(),
+                        "fi.w1.wpa_supplicant1.ConnectChannelUnavailable"
+                            | "fi.w1.wpa_supplicant1.ConnectChannelUnsupported"
+                    )
+                {
+                    return PortError::ChannelRejected(error.to_string());
+                }
+                dbus_error(error)
+            })?;
         let generated: String = reply.body().deserialize().unwrap_or_default();
         if matches!(request.method, WpsMethod::DisplayPin) && !generated.is_empty() {
             return WpsPin::new(generated).map(Some).map_err(|e| {
@@ -260,11 +276,7 @@ impl P2pProvider for WpaSupplicant {
         let proxy = self.p2p_proxy(device).await?;
         let mut args: HashMap<&str, Value<'_>> = HashMap::new();
         args.insert("persistent", Value::from(request.persistent));
-        if let Some(frequency) = request.frequency {
-            let frequency = i32::try_from(frequency)
-                .map_err(|_| PortError::InvalidArgument("frequency out of range".to_owned()))?;
-            args.insert("frequency", Value::from(frequency));
-        }
+        insert_frequency(&mut args, request.frequency)?;
         proxy
             .call_method("GroupAdd", &(args,))
             .await
@@ -279,6 +291,9 @@ impl P2pProvider for WpaSupplicant {
     ) -> PortResult<()> {
         let p2p_path = self.p2p_path(device)?;
         let proxy = self.proxy(p2p_path.as_str(), P2P_DEVICE).await?;
+        let mut args: HashMap<&str, Value<'_>> = HashMap::new();
+        insert_frequency(&mut args, request.frequency)?;
+        let peer = self.peer_path(device, request.peer)?;
         self.remove_all_persistent_groups(&p2p_path).await;
         let group_obj = self
             .add_persistent_group(
@@ -289,15 +304,8 @@ impl P2pProvider for WpaSupplicant {
                 request.role,
             )
             .await?;
-        let peer = self.peer_path(device, request.peer)?;
-        let mut args: HashMap<&str, Value<'_>> = HashMap::new();
         args.insert("peer", Value::from(peer));
         args.insert("persistent_group_object", Value::from(group_obj.clone()));
-        if let Some(frequency) = request.frequency {
-            let frequency = i32::try_from(frequency)
-                .map_err(|_| PortError::InvalidArgument("frequency out of range".to_owned()))?;
-            args.insert("frequency", Value::from(frequency));
-        }
         if let Err(error) = proxy.call_method("Invite", &(args,)).await {
             let _ = proxy
                 .call_method("RemovePersistentGroup", &(group_obj,))
@@ -317,17 +325,13 @@ impl P2pProvider for WpaSupplicant {
     ) -> PortResult<()> {
         let p2p_path = self.p2p_path(device)?;
         let proxy = self.proxy(p2p_path.as_str(), P2P_DEVICE).await?;
+        let mut args: HashMap<&str, Value<'_>> = HashMap::new();
+        insert_frequency(&mut args, frequency)?;
         self.remove_all_persistent_groups(&p2p_path).await;
         let group_obj = self
             .add_persistent_group(&proxy, ssid, go_address, psk, P2pRole::GroupOwner)
             .await?;
-        let mut args: HashMap<&str, Value<'_>> = HashMap::new();
         args.insert("persistent_group_object", Value::from(group_obj.clone()));
-        if let Some(frequency) = frequency {
-            let frequency = i32::try_from(frequency)
-                .map_err(|_| PortError::InvalidArgument("frequency out of range".to_owned()))?;
-            args.insert("frequency", Value::from(frequency));
-        }
         if let Err(error) = proxy.call_method("GroupAdd", &(args,)).await {
             let _ = proxy
                 .call_method("RemovePersistentGroup", &(group_obj,))

@@ -87,6 +87,8 @@ struct Peer {
 
 #[derive(Debug, Default)]
 struct State {
+    reject_config: bool,
+    reject_frequency: bool,
     next_iface: u32,
     next_network: u32,
     next_bss: u32,
@@ -150,6 +152,14 @@ impl FakeWpa {
     /// Every method call received, in order, as short strings.
     pub fn calls(&self) -> Vec<String> {
         self.lock().calls.clone()
+    }
+
+    pub fn reject_client_config(&self) {
+        self.lock().reject_config = true;
+    }
+
+    pub fn reject_preferred_frequency(&self) {
+        self.lock().reject_frequency = true;
     }
 
     /// Network blocks currently configured on all interfaces.
@@ -541,6 +551,16 @@ impl FakeWpa {
 
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "fi.w1.wpa_supplicant1")]
+enum WpaError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    InterfaceExists(String),
+    UnknownError(String),
+    ConnectChannelUnavailable(String),
+}
+
 #[derive(Debug)]
 struct Main {
     fake: FakeWpa,
@@ -570,18 +590,28 @@ impl Main {
         self.fake.record("SetWFDIEs");
     }
 
-    async fn create_interface(&self, args: Dict) -> fdo::Result<OwnedObjectPath> {
+    async fn create_interface(&self, args: Dict) -> Result<OwnedObjectPath, WpaError> {
         let ifname = args
             .get("Ifname")
             .and_then(|v| String::try_from(v.clone()).ok())
-            .ok_or_else(|| fdo::Error::InvalidArgs("Ifname is required".into()))?;
+            .ok_or_else(|| WpaError::UnknownError("Ifname is required".into()))?;
         self.fake.record(format!("CreateInterface {ifname}"));
-        if self.fake.lock().iface_by_name(&ifname).is_some() {
-            return Err(fdo::Error::Failed(
-                "fi.w1.wpa_supplicant1.InterfaceExists".into(),
-            ));
+        if let Some(file) = args
+            .get("ConfigFile")
+            .and_then(|v| String::try_from(v.clone()).ok())
+        {
+            self.fake.record(format!("ConfigFile {file}"));
+            if self.fake.lock().reject_config {
+                return Err(WpaError::UnknownError("configuration rejected".into()));
+            }
         }
-        self.fake.add_interface(&ifname, None).await.map_err(failed)
+        if self.fake.lock().iface_by_name(&ifname).is_some() {
+            return Err(WpaError::InterfaceExists(ifname));
+        }
+        self.fake
+            .add_interface(&ifname, None)
+            .await
+            .map_err(WpaError::ZBus)
     }
 
     fn get_interface(&self, ifname: String) -> fdo::Result<OwnedObjectPath> {
@@ -973,7 +1003,7 @@ impl FakeP2p {
             .map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
-    async fn connect(&self, args: Dict) -> fdo::Result<String> {
+    async fn connect(&self, args: Dict) -> Result<String, WpaError> {
         let method = args
             .get("wps_method")
             .and_then(|v| String::try_from(v.clone()).ok())
@@ -990,11 +1020,19 @@ impl FakeP2p {
         let pin = args
             .get("pin")
             .and_then(|v| String::try_from(v.clone()).ok());
+        let frequency = args
+            .get("frequency")
+            .and_then(|v| i32::try_from(v.clone()).ok());
         self.fake.record(format!(
-            "P2P.Connect peer={} method={method} go_intent={intent} pin={}",
+            "P2P.Connect peer={} method={method} go_intent={intent} pin={} frequency={frequency:?}",
             peer.rsplit('/').next().unwrap_or(""),
             pin.as_deref().unwrap_or("-")
         ));
+        if frequency.is_some() && self.fake.lock().reject_frequency {
+            return Err(WpaError::ConnectChannelUnavailable(
+                "channel unavailable".into(),
+            ));
+        }
         Ok(if method == "display" {
             "12345670".into()
         } else {

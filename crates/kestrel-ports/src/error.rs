@@ -7,6 +7,9 @@ use thiserror::Error;
 /// is for diagnostics only.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum PortError {
+    #[error("operating channel rejected: {0}")]
+    ChannelRejected(String),
+
     #[error("{0} not found")]
     NotFound(String),
 

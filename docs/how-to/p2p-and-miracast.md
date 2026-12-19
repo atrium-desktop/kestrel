@@ -24,6 +24,7 @@ If a peer initiates a connection to you, or if a consumer connects using WPS `di
 ## 3. Connect, Start Autonomous Groups, and Persist Groups
 
 - **GO negotiation:** `P2P.Connect(peer_mac, wps_method, pin, go_intent, persistent) -> session_path` (`wps_method`: `"pbc"`, `"keypad"`, or `"display"`; `go_intent`: `0..=15`, or `255` for the configured default).
+  When the associated AP is known and uses channels 36–48 or 149–165, Kestrel tries that frequency first. A channel rejection or GO status 7 allows one retry with automatic selection. Other failures end the attempt. Check the group interface with `iw dev` during playback. The station's `Device.Frequency` alone cannot confirm the group band. See the [radio validation procedure](../hardware-validation.md#wi-fi-direct-client-channels-adr-0013).
 - **Autonomous Group Owner:** `P2P.StartGroup(frequency_mhz, persistent) -> session_path`. Starts a GO without negotiation, configures the `/24` shared subnet and DHCP server via `systemd-networkd`, and arms WPS PBC for one joining client.
 - **Role-based L3:**
   - As `group-owner`: allocates a `/24` from `[p2p].subnet_pool`, assigns `.1` to `p2p-*`, and starts `systemd-networkd`'s DHCP server without advertising a default route.

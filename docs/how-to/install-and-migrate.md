@@ -8,7 +8,7 @@ This guide covers installing Kestrel onto a Linux system, preparing `systemd-net
 
 | Component | Requirement | Notes |
 | :--- | :--- | :--- |
-| **Rust toolchain** | 1.89+ (Edition 2024) | Build-time only; pinned in [`rust-toolchain.toml`](../../rust-toolchain.toml). |
+| **Rust toolchain** | 1.89+ (Edition 2024) | Build-time only. The repository pins the development toolchain in `rust-toolchain.toml`. |
 | **systemd / networkd** | `systemd-networkd`, `systemd-resolved`, `systemd-creds` | `DHCPServer.PersistLeases=runtime` requires systemd ≥ 257 (older versions ignore the key). Hotspot NAT masquerading (`IPMasquerade=ipv4`) on systemd 256+ also requires uplink forwarding. |
 | **D-Bus & polkit** | `dbus`, `polkit` | System bus runs `com.hihusky.Kestrel`; polkit authorizes mutating calls. |
 | **L2 wireless daemon** | `wpa_supplicant` (D-Bus `-u`) **or** `iwd` | Exclusive control of wireless interfaces is required. |
@@ -17,7 +17,7 @@ This guide covers installing Kestrel onto a Linux system, preparing `systemd-net
 
 ## 2. Build and Install
 
-Build and install all binaries, system units, D-Bus/polkit policies, configuration templates, and documentation using the [`Makefile`](../../Makefile):
+Build and install all binaries, system units, D-Bus/polkit policies, configuration templates, and documentation using the `Makefile`:
 
 ```sh
 make build
@@ -36,6 +36,7 @@ make install PREFIX=/usr DESTDIR=/tmp/kestrel-stage
 | :--- | :--- | :--- |
 | `target/release/kestrel` | `/usr/bin/kestrel` | CLI client |
 | `target/release/kestrel-daemon` | `/usr/libexec/kestrel-daemon` | Orchestrator daemon |
+| `data/wpa-client.conf` | `/usr/share/kestrel/wpa-client.conf` | Read-only client channel policy for new supplicant interfaces |
 | `data/kestrel.service` | `/usr/lib/systemd/system/kestrel.service` | Hardened systemd unit (`Type=notify`, D-Bus alias) |
 | `data/kestrel.tmpfiles.conf` | `/usr/lib/tmpfiles.d/kestrel.conf` | Creates `/run/systemd/network` at boot |
 | `data/com.hihusky.Kestrel.conf` | `/usr/share/dbus-1/system.d/com.hihusky.Kestrel.conf` | D-Bus system bus policy |
@@ -43,7 +44,7 @@ make install PREFIX=/usr DESTDIR=/tmp/kestrel-stage
 | `data/com.hihusky.kestrel.policy` | `/usr/share/polkit-1/actions/com.hihusky.kestrel.policy` | Polkit authorization defaults |
 | `config.example.toml` | `/etc/kestrel/kestrel.toml.example` | Administrator configuration template |
 | `target/completions/{kestrel.bash,_kestrel,kestrel.fish}` (generated at build time by `build.rs`) | `/usr/share/bash-completion/completions/kestrel`, `/usr/share/zsh/site-functions/_kestrel`, `/usr/share/fish/vendor_completions.d/kestrel.fish` | Shell completion scripts |
-| `LICENSE`, `README.md`, `ARCHITECTURE.md`, `docs/` | `/usr/share/doc/kestrel/` | Installed documentation |
+| `LICENSE`, `README.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `docs/` | `/usr/share/doc/kestrel/` | Installed documentation |
 
 ---
 
@@ -70,6 +71,8 @@ See [Backend Capability Matrix](../reference/failures-and-errors.md#4-backend-ca
 ### Option A: `wpa_supplicant` (Recommended)
 
 `wpa_supplicant` supports the full feature set: WPA3-only, OWE, 802.1X enterprise, all SoftAP security modes, and Wi-Fi Direct (P2P / Miracast).
+
+When supplicant starts without interfaces, Kestrel passes `$PREFIX/share/kestrel/wpa-client.conf` to `CreateInterface`. This enables consideration of client-only P2P channels. Existing interfaces retain their settings across Kestrel restarts. A missing file uses provider defaults. If supplicant returns `UnknownError`, Kestrel logs a warning and retries once without the file.
 
 1. Run the stock D-Bus service (`wpa_supplicant -u`) with **no saved networks** for the managed wireless interfaces:
 

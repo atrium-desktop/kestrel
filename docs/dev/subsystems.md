@@ -6,7 +6,7 @@ This document maps the Kestrel Cargo workspace, crate boundaries, and extension 
 
 ## 1. Crate Topology
 
-The workspace in [`Cargo.toml`](../../Cargo.toml) contains 15 members (14 crates under `crates/` plus `tests`) organized in strict layers:
+The workspace in `Cargo.toml` contains 15 members (14 crates under `crates/` plus `tests`) organized in strict layers:
 
 | Crate | Layer | Responsibility |
 | :--- | :--- | :--- |
@@ -35,7 +35,7 @@ The workspace in [`Cargo.toml`](../../Cargo.toml) contains 15 members (14 crates
 3. **API isolation**: `kestrel-api` depends on `kestrel-controller`, `kestrel-catalog`, `kestrel-ports`, and `kestrel-model` (behind the `server` feature), never on `kestrel-machines` or a concrete adapter.
 4. **Single composition root**: `kestrel-daemon` is the only crate that names concrete adapters (`kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-l3-networkd`, `kestrel-store`).
 5. **Zero L3 competition**: No crate opens netlink sockets, implements DHCP, parses RAs, writes sysctls, or modifies `/etc/resolv.conf` ([ADR-0001](../adr/0001-control-plane-orchestrator-zero-l3.md)).
-6. **Memory safety**: `unsafe_code = "forbid"` is enforced workspace-wide in [`Cargo.toml`](../../Cargo.toml).
+6. **Memory safety**: `unsafe_code = "forbid"` is enforced workspace-wide in `Cargo.toml`.
 
 ---
 

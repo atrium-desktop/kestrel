@@ -272,6 +272,24 @@ impl Station {
         &self.state
     }
 
+    /// Resolve the association from the scan cache. Without a BSSID, avoid
+    /// guessing between multiple APs advertising the same network.
+    pub fn connected_bss(&self) -> Option<&Bss> {
+        let StationState::Connected { profile, bssid } = &self.state else {
+            return None;
+        };
+        if let Some(address) = bssid {
+            return self.visible.iter().find(|bss| bss.bssid == *address);
+        }
+        let profile = self.profiles.get(profile)?;
+        let mut candidates = self
+            .visible
+            .iter()
+            .filter(|bss| policy::matches(profile, bss));
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first)
+    }
+
     pub fn held(&self) -> &[Held] {
         &self.held
     }

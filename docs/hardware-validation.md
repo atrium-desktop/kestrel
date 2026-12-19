@@ -141,3 +141,20 @@ the daemon log excerpt for each row. Run every row with
 - `DHCPServer.PersistLeases=runtime` needs systemd ≥ 257. On older versions
   the key is ignored, and the GO's DHCP server may wait for persistent
   storage.
+
+## Wi-Fi Direct client channels (ADR 0013)
+
+1. Deploy the matching daemon and `/usr/share/kestrel/wpa-client.conf`
+   (default prefix). Schedule a maintenance window for a fresh boot.
+   Check that Kestrel creates the station interface. A pre-created
+   supplicant interface retains its own configuration across daemon restarts.
+2. Associate the station with a non-DFS 5 GHz AP. Record `iw dev`,
+   `iw phy` channel restrictions and the station link before casting.
+3. With permission to share the test content, connect the sink. Compare
+   `journalctl -b -u kestrel.service` with `iw dev` and
+   `iw dev <group-interface> link` during playback. Record group role,
+   actual frequency and station continuity. A 5180 MHz station alone
+   provides no evidence of a 5 GHz group.
+4. Repeat against a 2.4 GHz peer. Verify at most one frequency fallback,
+   no retry on authorization failure, and group cleanup on disconnect.
+   Keep content, duration, timing and video rate constant across trials.

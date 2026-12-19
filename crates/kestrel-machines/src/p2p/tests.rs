@@ -42,6 +42,7 @@ fn group_owner_role_serves_a_shared_subnet() {
             method: WpsMethod::PushButton,
             go_intent: GoIntent::default(),
             persistent: false,
+            frequency: None,
         }]
     );
     s.handle(
@@ -659,4 +660,64 @@ fn reused_persistent_group_skips_wps_authorization() {
             request: L3Request::SharedSubnet,
         }]
     );
+}
+
+#[test]
+fn channel_retry_keeps_the_deadline_and_never_repeats() {
+    let now = Instant::now();
+    let (mut session, initial) = P2pSession::start_with_options(
+        SessionConfig::default(),
+        PEER,
+        WpsMethod::PushButton,
+        GoIntent::MAX,
+        true,
+        Some(5180),
+    );
+    let SessionCommand::StartTimer { kind, token, .. } = initial[1] else {
+        panic!("missing negotiation deadline")
+    };
+    let failure = SessionInput::GoNegotiationFailed { status: 7 };
+    assert_eq!(
+        session.handle(now, failure.clone()),
+        vec![SessionCommand::Connect {
+            peer: PEER,
+            method: WpsMethod::PushButton,
+            go_intent: GoIntent::MAX,
+            persistent: true,
+            frequency: None
+        }]
+    );
+    session.handle(now, failure);
+    assert!(matches!(
+        session.state(),
+        SessionState::Closed {
+            reason: Some(FailureReason::NegotiationFailed(7))
+        }
+    ));
+    assert_eq!(
+        session.handle(now, SessionInput::Timer { kind, token }),
+        Vec::<SessionCommand>::new()
+    );
+}
+
+#[test]
+fn unrelated_negotiation_failure_is_terminal_even_with_a_hint() {
+    let (mut session, _) = P2pSession::start_with_options(
+        SessionConfig::default(),
+        PEER,
+        WpsMethod::PushButton,
+        GoIntent::MAX,
+        false,
+        Some(5180),
+    );
+    session.handle(
+        Instant::now(),
+        SessionInput::GoNegotiationFailed { status: 9 },
+    );
+    assert!(matches!(
+        session.state(),
+        SessionState::Closed {
+            reason: Some(FailureReason::NegotiationFailed(9))
+        }
+    ));
 }

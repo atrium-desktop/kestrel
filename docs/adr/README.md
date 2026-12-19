@@ -16,3 +16,4 @@ Each record captures one architectural decision, its context, and its consequenc
 | [0010](0010-cli-grammar-and-interaction-contract.md) | CLI grammar, device resolution, and interaction contract | Accepted |
 | [0011](0011-daemon-supervision-liveness-watchdog-and-bounded-monitors.md) | Production daemon supervision, liveness watchdog, and bounded signal drains | Accepted |
 | [0012](0012-northbound-default-device-selection.md) | Northbound default device selection and multi-radio hinting | Accepted |
+| [0013](0013-p2p-client-channels.md) | Role-aware Wi-Fi Direct client channels | Accepted |

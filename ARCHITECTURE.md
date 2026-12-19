@@ -87,6 +87,14 @@ Negotiating ─GO-neg ok→ Forming ─GroupStarted{role,if}→ ConfiguringL3 �
      └────────── fail / timeout / close / peer left ──────────────────────────┘ → Closed
 ```
 
+For a negotiated connection, the station resolves the connected BSS by
+BSSID or, when that is missing, by a unique matching scan result. The
+controller supplies an eligible 5 GHz frequency once at session creation.
+The WPA adapter classifies channel errors. Only the session machine may
+issue a second `Connect`, without a frequency, after channel rejection or
+GO status 7. Both attempts share one negotiation deadline. See
+[ADR 0013](docs/adr/0013-p2p-client-channels.md).
+
 An **autonomous GO** starts directly in `Forming { role: GroupOwner }`:
 there is no negotiation and no peer, and the first transition is
 `GroupStarted`. It is requested through `P2P.StartGroup`, not through a

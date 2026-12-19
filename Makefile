@@ -24,7 +24,7 @@ TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 all: build
 
 build:
-	KESTREL_GEN_COMPLETIONS_DIR=$(CURDIR)/$(TARGET_DIR)/completions $(CARGO) build --release -p kestrel-daemon -p kestrel-cli
+	KESTREL_WPA_CONFIG=$(PREFIX)/share/kestrel/wpa-client.conf KESTREL_GEN_COMPLETIONS_DIR=$(abspath $(TARGET_DIR))/completions $(CARGO) build --locked --release -p kestrel-daemon -p kestrel-cli
 
 check:
 	$(CARGO) fmt --all -- --check
@@ -50,6 +50,7 @@ install: build
 	    -e 's#/usr/share/doc/kestrel#$(PREFIX)/share/doc/kestrel#g' \
 	    data/kestrel.service > $(SYSTEMD_UNITDIR)/kestrel.service
 	chmod 644 $(SYSTEMD_UNITDIR)/kestrel.service
+	install -Dm644 data/wpa-client.conf $(DESTDIR)$(PREFIX)/share/kestrel/wpa-client.conf
 	install -Dm644 data/kestrel.tmpfiles.conf $(TMPFILESDIR)/kestrel.conf
 	install -Dm644 data/com.hihusky.Kestrel.conf $(DBUS_POLICYDIR)/com.hihusky.Kestrel.conf
 	install -Dm644 data/com.hihusky.Kestrel.service $(DBUS_SERVICEDIR)/com.hihusky.Kestrel.service
@@ -61,9 +62,8 @@ install: build
 	install -Dm644 LICENSE $(DOCDIR)/LICENSE
 	install -Dm644 README.md $(DOCDIR)/README.md
 	install -Dm644 ARCHITECTURE.md $(DOCDIR)/ARCHITECTURE.md
-	find docs -type f -print0 | while IFS= read -r -d '' f; do \
-		install -Dm644 "$$f" "$(DOCDIR)/$$f"; \
-	done
+	install -Dm644 ROADMAP.md $(DOCDIR)/ROADMAP.md
+	find docs -type f -exec sh -ec 'for f do install -Dm644 "$$f" "$(DOCDIR)/$$f"; done' sh {} +
 
 uninstall:
 	rm -f $(BINDIR)/kestrel
@@ -76,6 +76,7 @@ uninstall:
 	rm -f $(BASH_COMPDIR)/kestrel
 	rm -f $(ZSH_COMPDIR)/_kestrel
 	rm -f $(FISH_COMPDIR)/kestrel.fish
+	rm -f $(DESTDIR)$(PREFIX)/share/kestrel/wpa-client.conf
 	rm -f $(SYSCONFDIR)/kestrel.toml.example
 	rm -rf $(DOCDIR)
 

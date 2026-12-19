@@ -273,25 +273,22 @@ async fn p2p_discovery_negotiation_and_group_lifecycle() {
     assert_eq!(found.address, MacAddress::from_octets(peer));
     assert_eq!(found.device_type.as_deref(), Some("10-0050F204-5"));
 
-    let pin = p2p
-        .connect(
-            &wlan0(),
-            &P2pConnectRequest {
-                peer: found.address,
-                method: WpsMethod::DisplayPin,
-                go_intent: GoIntent::MAX,
-                persistent: false,
-                frequency: None,
-            },
-        )
-        .await
-        .unwrap();
+    let request = P2pConnectRequest {
+        peer: found.address,
+        method: WpsMethod::DisplayPin,
+        go_intent: GoIntent::MAX,
+        persistent: false,
+        frequency: Some(5180),
+    };
+    let pin = p2p.connect(&wlan0(), &request).await.unwrap();
+    fake.reject_preferred_frequency();
+    assert!(matches!(
+        p2p.connect(&wlan0(), &request).await,
+        Err(kestrel_ports::PortError::ChannelRejected(_))
+    ));
     assert_eq!(pin.unwrap().as_str(), "12345670");
-    assert!(
-        fake.calls()
-            .iter()
-            .any(|c| c == "P2P.Connect peer=02000000aa42 method=display go_intent=15 pin=-")
-    );
+    assert!(fake.calls().iter().any(|c| c
+        == "P2P.Connect peer=02000000aa42 method=display go_intent=15 pin=- frequency=Some(5180)"));
 
     fake.start_group("wlan0", "p2p-wlan0-0", true)
         .await
@@ -450,9 +447,15 @@ async fn attaches_sysfs_interfaces_when_supplicant_starts_empty() {
     .unwrap();
     std::fs::create_dir_all(sysfs.path().join("enp0s31f6")).unwrap();
 
-    let wpa = WpaSupplicant::with_sysfs(bus.connect().await, sysfs.path())
+    let file = sysfs.path().join("client.conf");
+    std::fs::write(&file, include_str!("../../../data/wpa-client.conf")).unwrap();
+    let wpa = WpaSupplicant::with_client_config(bus.connect().await, sysfs.path(), &file)
         .await
         .unwrap();
+    assert!(
+        fake.calls()
+            .contains(&format!("ConfigFile {}", file.display()))
+    );
     let devices = wpa.devices().await.unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].name.as_str(), "wlp0s20f3");
@@ -763,4 +766,34 @@ async fn signal_burst_during_large_scan_does_not_deadlock() {
         )
     })
     .await;
+}
+
+#[tokio::test]
+async fn unsupported_client_config_retries_once_with_supplicant_defaults() {
+    let bus = TestBus::start();
+    let fake = FakeWpa::start(&bus.address, &[]).await.unwrap();
+    fake.reject_client_config();
+    let sysfs = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(sysfs.path().join("wlan0/wireless")).unwrap();
+    let file = sysfs.path().join("client.conf");
+    std::fs::write(&file, "p2p_add_cli_chan=1").unwrap();
+    let wpa = WpaSupplicant::with_client_config(bus.connect().await, sysfs.path(), &file)
+        .await
+        .unwrap();
+    assert_eq!(wpa.devices().await.unwrap().len(), 1);
+    let calls = fake.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("ConfigFile "))
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| *c == "CreateInterface wlan0")
+            .count(),
+        2
+    );
 }

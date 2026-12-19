@@ -7,7 +7,7 @@ version = "0.0.8"
 edition = "2024"
 rust-version = "1.89"
 license = "LGPL-2.1-or-later"
-repository = "https://github.com/ming2k/kestrel"
+repository = "https://github.com/atrium-desktop/kestrel"
 
 [workspace.dependencies]
 async-trait = "0.1.89"
