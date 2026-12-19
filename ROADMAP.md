@@ -7,6 +7,16 @@ where applicable), and docs are complete. Anything that needs real radios is
 marked **needs hardware** until [the hardware gate](docs/hardware-validation.md)
 has been run with evidence kept.
 
+## v0.0.9: Wi-Fi Direct client channels and release packaging
+
+- Install the read-only supplicant configuration for newly created interfaces.
+  Existing interfaces retain their own settings.
+- Limit automatic frequency fallback to explicit channel rejection and GO
+  status 7. The session owns one retry under the original deadline.
+- Avoid picking the strongest AP when the associated BSSID is unknown and
+  multiple scan entries match. Validate staged installation and removal in CI.
+- Track real-radio verification separately in the [hardware gate](docs/hardware-validation.md).
+
 ## v0.0.8: P2P same-channel 5 GHz preference and automatic fallback (done)
 
 - Pass the station's current non-DFS 5 GHz channel (UNII-1: 36–48, UNII-3:

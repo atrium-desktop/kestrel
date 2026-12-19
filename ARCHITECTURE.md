@@ -45,7 +45,7 @@ networking.
 - `kestrel-daemon` is the only crate that names a concrete adapter.
 - **Zero L3 competition.** No crate opens a netlink socket, sends a DHCP
   packet, writes a sysctl, or touches `resolv.conf`. L3 is an
-  [`L3Intent`](crates/kestrel-ports/src/l3.rs) handed to the L3 provider.
+  `kestrel_ports::l3::L3Intent` handed to the L3 provider.
 - `unsafe` is forbidden workspace-wide.
 
 ## State machines (sans-IO)
