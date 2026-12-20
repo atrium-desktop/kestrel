@@ -17,7 +17,6 @@ The workspace in `Cargo.toml` contains 15 members (14 crates under `crates/` plu
 | `kestrel-controller` | Application | Live radio coordinator, generic per-entity FIFO `Executor`, station/p2p/hotspot drivers, `SubnetAllocator`, startup/shutdown `sweep()`, and domain control handles (`StationControl`, `HotspotControl`, `P2pControl`, `RadioControl`). |
 | `kestrel-store` | Adapter (Storage) | Atomic profile, certificate, and persistent-group directories (`0600` files in `0700` dirs), `state.toml`, and the `systemd-creds` secret store. |
 | `kestrel-wlan-wpa` | Adapter (L2/P2P/AP) | `wpa_supplicant` D-Bus adapter (`fi.w1.wpa_supplicant1`) for station, P2P, and SoftAP, plus a test fake. |
-| `kestrel-wlan-iwd` | Adapter (L2/AP) | `iwd` D-Bus adapter (`net.connman.iwd`) for station and AP mode, plus a test fake. |
 | `kestrel-l3-networkd` | Adapter (L3) | `systemd-networkd` adapter (`org.freedesktop.network1`): writes `/run/systemd/network/10-kestrel-<link>.network`, invokes `Reload`/`ReconfigureLink`/`Describe`. |
 | `kestrel-api` | Northbound API | `com.hihusky.Kestrel` D-Bus server (`server` feature: `ObjectManager`, polkit, agent bridge) and typed client (`client` feature, default). |
 | `kestrel-daemon` | Composition Root | `kestrel-daemon` binary: settings loading, `systemd-logind` sleep listener, `/sys/class/rfkill` watcher, backend wiring, `sd_notify`. |
@@ -33,7 +32,7 @@ The workspace in `Cargo.toml` contains 15 members (14 crates under `crates/` plu
 1. **No async or I/O in `kestrel-model` or `kestrel-machines`**: `kestrel-machines` depends solely on `kestrel-model` and contains only `handle(now, input) -> Vec<Command>` state machines.
 2. **Catalog & controller isolation**: `kestrel-catalog` depends only on `kestrel-model` and `kestrel-ports`; `kestrel-controller` depends on `kestrel-machines`, `kestrel-catalog`, `kestrel-model`, and `kestrel-ports`, never on a concrete adapter crate.
 3. **API isolation**: `kestrel-api` depends on `kestrel-controller`, `kestrel-catalog`, `kestrel-ports`, and `kestrel-model` (behind the `server` feature), never on `kestrel-machines` or a concrete adapter.
-4. **Single composition root**: `kestrel-daemon` is the only crate that names concrete adapters (`kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-l3-networkd`, `kestrel-store`).
+4. **Single composition root**: `kestrel-daemon` is the only crate that names concrete adapters (`kestrel-wlan-wpa`, `kestrel-l3-networkd`, `kestrel-store`).
 5. **Zero L3 competition**: No crate opens netlink sockets, implements DHCP, parses RAs, writes sysctls, or modifies `/etc/resolv.conf` ([ADR-0001](../adr/0001-control-plane-orchestrator-zero-l3.md)).
 6. **Memory safety**: `unsafe_code = "forbid"` is enforced workspace-wide in `Cargo.toml`.
 
@@ -41,7 +40,7 @@ The workspace in `Cargo.toml` contains 15 members (14 crates under `crates/` plu
 
 ## 3. Extension Points
 
-- **New L2 or L3 backend**: Implement `WlanProvider` / `P2pProvider` / `ApProvider` or `L3Provider` in a new adapter crate and wire it in `kestrel-daemon`. `kestrel-machines`, `kestrel-catalog`, `kestrel-controller`, and `kestrel-api` require no changes.
+- **Wireless capabilities** use the existing station, P2P and AP ports. Keep D-Bus behavior in `kestrel-wlan-wpa` and test it with `FakeWpa`. See [ADR 0016](../adr/0016-wireless-provider.md).
 - **New profile or metadata kind**: Add a `kestrel-ports` store trait and a `kestrel-store` implementation, then extend `kestrel-catalog` and the D-Bus server. The certificate and persistent-group stores are the worked examples.
 - **Miracast / WFD**: `P2pDeviceConfig.wfd_subelements` advertises WFD Information Elements, and discovered peers expose theirs over D-Bus so a casting service can drive a P2P session and run RTSP over `PeerIp`.
 

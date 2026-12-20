@@ -28,7 +28,6 @@ jobs:
           cargo check -p kestrel-api --no-default-features
           cargo check -p kestrel-api --no-default-features --features client
           cargo check -p kestrel-wlan-wpa --no-default-features
-          cargo check -p kestrel-wlan-iwd --no-default-features
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Build documentation

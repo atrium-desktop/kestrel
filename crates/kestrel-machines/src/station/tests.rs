@@ -664,3 +664,43 @@ fn connected_bss_does_not_guess_the_strongest_ap() {
     };
     assert_eq!(station.connected_bss(), Some(&weak));
 }
+
+#[test]
+fn replay_of_station_intents_and_link_events_has_one_resource_lifetime() {
+    let home = profile("home", 10);
+    let mut h = enabled_with(vec![home.clone()]);
+    assert_eq!(h.send(StationInput::Scan), []);
+    h.send(StationInput::ScanFinished(Ok(vec![bss("home", -50)])));
+    let link = || StationInput::LinkConnected {
+        ssid: home.ssid.clone(),
+        bssid: None,
+    };
+    h.send(link());
+    assert_eq!(h.send(link()), []);
+    h.send(StationInput::L3Ready);
+    let connected = h.station.snapshot();
+    for event in [
+        StationInput::SetEnabled(true),
+        StationInput::SetSuspended(false),
+        StationInput::ProfilesChanged(vec![home.clone()]),
+        StationInput::Connect(home.id),
+        link(),
+        StationInput::L3Ready,
+    ] {
+        assert_eq!(h.send(event), []);
+        assert_eq!(h.station.snapshot(), connected);
+    }
+    assert_eq!(
+        h.send(StationInput::Disconnect),
+        [StationCommand::UnbindL3, StationCommand::Disassociate]
+    );
+    for event in [
+        StationInput::Disconnect,
+        link(),
+        StationInput::L3Ready,
+        StationInput::LinkDisconnected,
+    ] {
+        assert_eq!(h.send(event), []);
+    }
+    assert!(h.station.snapshot().autoconnect_held);
+}

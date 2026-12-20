@@ -17,3 +17,7 @@ Each record captures one architectural decision, its context, and its consequenc
 | [0011](0011-daemon-supervision-liveness-watchdog-and-bounded-monitors.md) | Production daemon supervision, liveness watchdog, and bounded signal drains | Accepted |
 | [0012](0012-northbound-default-device-selection.md) | Northbound default device selection and multi-radio hinting | Accepted |
 | [0013](0013-p2p-client-channels.md) | Role-aware Wi-Fi Direct client channels | Accepted |
+| [0014](0014-p2p-discovery-after-suspend.md) | Wi-Fi Direct discovery across radio power transitions | Accepted |
+| [0015](0015-radio-lifecycle-and-retries.md) | Resource lifetimes, replay and recovery | Accepted |
+| [0016](0016-wireless-provider.md) | One production wireless provider | Accepted |
+| [0017](0017-supplicant-sleep-notifications.md) | Native supplicant sleep notifications | Accepted |

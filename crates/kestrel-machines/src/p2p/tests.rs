@@ -721,3 +721,42 @@ fn unrelated_negotiation_failure_is_terminal_even_with_a_hint() {
         }
     ));
 }
+
+#[test]
+fn replayed_group_and_teardown_events_do_not_reacquire_or_double_release() {
+    let now = Instant::now();
+    for role in [P2pRole::GroupOwner, P2pRole::Client] {
+        let (mut session, _) = start();
+        let started = || SessionInput::GroupStarted {
+            group_if: group_if(),
+            role,
+        };
+        session.handle(now, started());
+        assert_eq!(session.handle(now, started()), []);
+        session.handle(now, SessionInput::L3Ready { peer_ip: None });
+        assert_eq!(
+            session.handle(
+                now,
+                SessionInput::GroupFinished {
+                    group_if: InterfaceName::new("unrelated").unwrap()
+                }
+            ),
+            []
+        );
+        assert!(matches!(session.state(), SessionState::Ready { .. }));
+        assert_eq!(session.handle(now, SessionInput::Close).len(), 2);
+        for event in [
+            SessionInput::Close,
+            started(),
+            SessionInput::DeviceUnavailable,
+            SessionInput::GroupFinished {
+                group_if: group_if(),
+            },
+            SessionInput::L3Ready { peer_ip: None },
+        ] {
+            assert_eq!(session.handle(now, event), []);
+            assert!(session.is_closed());
+            assert_eq!(session.held().len(), 0);
+        }
+    }
+}

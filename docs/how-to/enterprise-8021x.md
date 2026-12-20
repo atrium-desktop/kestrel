@@ -2,7 +2,7 @@
 
 Kestrel supports WPA2-Enterprise (`wpa-enterprise`) and WPA3-Enterprise (`wpa3-enterprise`, SHA-256 / Suite-B without downgrade) using EAP-TLS, PEAP, EAP-TTLS, and EAP-PWD.
 
-> **Backend requirement:** 802.1X enterprise security requires the **`wpa_supplicant`** backend. `iwd` cannot enforce enterprise profiles and rejects them with `NotSupported`. Verify support on your device first:
+Check whether your device advertises enterprise security before creating a profile.
 >
 > ```sh
 > kestrel --json status | jq '.devices[] | {interface, supported_security}'

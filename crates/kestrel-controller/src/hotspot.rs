@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use kestrel_machines::hotspot::{HotspotCommand, HotspotCommandKind};
 use kestrel_model::{FailureReason, HotspotConfig as ModelHotspotConfig, InterfaceName, Secret};
-use kestrel_ports::ap::{ApProvider, ApStartRequest};
+use kestrel_ports::ap::{ApId, ApProvider, ApStartRequest};
 use kestrel_ports::l3::L3Provider;
 use tokio::sync::mpsc;
 
@@ -41,19 +41,21 @@ pub(crate) struct HotspotExecContext {
 }
 
 fn fail(
+    scope: ApId,
     tx: &mpsc::UnboundedSender<Msg>,
     device: &InterfaceName,
     command: HotspotCommandKind,
     reason: FailureReason,
 ) {
     let _ = tx.send(Msg::HotspotFailed {
+        scope,
         device: device.clone(),
         command,
         reason,
     });
 }
 
-pub(crate) async fn execute_job(ctx: &HotspotExecContext, job: HotspotJob) {
+pub(crate) async fn execute_job(ctx: &HotspotExecContext, job: HotspotJob, scope: ApId) {
     match job {
         HotspotJob::StartAp {
             device,
@@ -62,6 +64,7 @@ pub(crate) async fn execute_job(ctx: &HotspotExecContext, job: HotspotJob) {
         } => {
             let Some(ap) = &ctx.ap else {
                 fail(
+                    scope,
                     &ctx.tx,
                     &device,
                     HotspotCommandKind::StartAp,
@@ -70,6 +73,7 @@ pub(crate) async fn execute_job(ctx: &HotspotExecContext, job: HotspotJob) {
                 return;
             };
             let req = ApStartRequest {
+                id: scope,
                 ssid: config.ssid,
                 security: config.security,
                 secret,
@@ -79,7 +83,13 @@ pub(crate) async fn execute_job(ctx: &HotspotExecContext, job: HotspotJob) {
             tracing::info!(%device, ssid = %req.ssid, security = %req.security, "starting SoftAP");
             if let Err(error) = ap.start_ap(&device, &req).await {
                 tracing::warn!(%device, %error, "SoftAP start failed");
-                fail(&ctx.tx, &device, HotspotCommandKind::StartAp, error.into());
+                fail(
+                    scope,
+                    &ctx.tx,
+                    &device,
+                    HotspotCommandKind::StartAp,
+                    error.into(),
+                );
             }
         }
         HotspotJob::StopAp { device } => {
@@ -87,20 +97,36 @@ pub(crate) async fn execute_job(ctx: &HotspotExecContext, job: HotspotJob) {
                 && let Err(error) = ap.stop_ap(&device).await
             {
                 tracing::warn!(%device, %error, "SoftAP stop failed; the sweep will retry");
-                fail(&ctx.tx, &device, HotspotCommandKind::StopAp, error.into());
+                fail(
+                    scope,
+                    &ctx.tx,
+                    &device,
+                    HotspotCommandKind::StopAp,
+                    error.into(),
+                );
             }
         }
         HotspotJob::BindShared { device } => {
             match l3::bind_shared_subnet(&*ctx.l3, &ctx.allocator, &device, true, true).await {
                 Ok(gateway) => {
-                    let _ = ctx.tx.send(Msg::HotspotGateway { device, gateway });
+                    let _ = ctx.tx.send(Msg::HotspotGateway {
+                        scope,
+                        device,
+                        gateway,
+                    });
                 }
-                Err(reason) => fail(&ctx.tx, &device, HotspotCommandKind::BindL3, reason),
+                Err(reason) => fail(scope, &ctx.tx, &device, HotspotCommandKind::BindL3, reason),
             }
         }
         HotspotJob::UnbindL3 { device } => {
             if let Err(reason) = l3::unbind(&*ctx.l3, Some(&*ctx.allocator), &device).await {
-                fail(&ctx.tx, &device, HotspotCommandKind::UnbindL3, reason);
+                fail(
+                    scope,
+                    &ctx.tx,
+                    &device,
+                    HotspotCommandKind::UnbindL3,
+                    reason,
+                );
             }
         }
     }
@@ -111,6 +137,7 @@ pub(crate) fn plan_job(
     device: &InterfaceName,
     secret: Option<Secret>,
     command: HotspotCommand,
+    scope: ApId,
 ) -> Option<HotspotJob> {
     match command {
         HotspotCommand::StartAp(config) => Some(HotspotJob::StartAp {
@@ -133,6 +160,7 @@ pub(crate) fn plan_job(
             tokio::spawn(async move {
                 tokio::time::sleep(after).await;
                 let _ = tx.send(Msg::HotspotTimer {
+                    scope,
                     device,
                     kind,
                     token,

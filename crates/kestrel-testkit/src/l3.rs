@@ -21,6 +21,7 @@ struct State {
     in_use: Vec<IpNet>,
     leftovers: Vec<InterfaceName>,
     fail_bind: Option<PortError>,
+    fail_unbind: Option<PortError>,
 }
 
 /// Fake L3 provider. Bindings become ready immediately by default.
@@ -76,6 +77,10 @@ impl FakeL3 {
     /// Bindings a previous (crashed) process left behind.
     pub fn set_leftovers(&self, links: Vec<InterfaceName>) {
         self.lock().leftovers = links;
+    }
+
+    pub fn fail_next_unbind(&self, error: PortError) {
+        self.lock().fail_unbind = Some(error);
     }
 
     pub fn fail_next_bind(&self, error: PortError) {
@@ -176,6 +181,9 @@ impl L3Provider for FakeL3 {
 
     async fn unbind(&self, link: &InterfaceName) -> PortResult<()> {
         let mut state = self.lock();
+        if let Some(error) = state.fail_unbind.take() {
+            return Err(error);
+        }
         state.bindings.remove(link);
         state.statuses.remove(link);
         state.history.push((link.clone(), None));

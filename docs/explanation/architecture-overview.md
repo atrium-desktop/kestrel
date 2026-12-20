@@ -9,7 +9,7 @@ Kestrel is a **control-plane orchestrator** for Linux wireless networking. Rathe
 Traditional network managers combine Wi-Fi association, DHCPv4/v6 clients, router-advertisement parsing, routing table management, and `resolv.conf` generation in a single privileged process. On systems running `systemd-networkd` and `systemd-resolved`, a second L3 stack causes netlink races, split-brain DNS, and unnecessary privilege surface ([ADR-0001](../adr/0001-control-plane-orchestrator-zero-l3.md)).
 
 Kestrel never opens netlink sockets, sends DHCP packets, or writes resolver configuration:
-- **Southbound L2**: `wpa_supplicant` (`kestrel-wlan-wpa`) or `iwd` (`kestrel-wlan-iwd`) act as stateless L2 executors behind `WlanProvider`, `P2pProvider`, and `ApProvider` (SoftAP).
+- **Southbound L2**: `wpa_supplicant` (`kestrel-wlan-wpa`) acts as the L2 executor behind `WlanProvider`, `P2pProvider`, and `ApProvider` (SoftAP).
 - **Southbound L3**: `kestrel-l3-networkd` translates an `L3Intent` (`DhcpClient`, `Static`, or `SharedSubnet`) into a runtime `.network` unit for `systemd-networkd` and reads link status back via `Describe()`.
 
 Because `kestrel-daemon` delegates all packet and kernel work, `kestrel.service` runs with an empty capability set, `RestrictAddressFamilies=AF_UNIX`, and `IPAddressDeny=any`.
@@ -35,7 +35,7 @@ Because `kestrel-daemon` delegates all packet and kernel work, `kestrel.service`
 │ kestrel-ports  (traits)     │ kestrel-model        │ kestrel-store     │
 └───────▲───────────▲─────────┴──────────────────────┴───────▲───────────┘
         │           │                                        │
- kestrel-wlan-wpa  kestrel-wlan-iwd   kestrel-l3-networkd    systemd-creds
+ kestrel-wlan-wpa  kestrel-l3-networkd                      systemd-creds
 ```
 
 - `kestrel-model` and `kestrel-machines` contain zero async and zero I/O.

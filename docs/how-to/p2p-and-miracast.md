@@ -4,7 +4,7 @@ Kestrel orchestrates Wi-Fi Direct (P2P) end to end over D-Bus: peer discovery, W
 
 > **Interface boundary:** Wi-Fi Direct / Miracast is a D-Bus control-plane API (`com.hihusky.Kestrel.P2P`, `com.hihusky.Kestrel.Session`, `com.hihusky.Kestrel.P2pGroup`) intended for desktop shells and casting services rather than the human `kestrel` CLI. See [D-Bus API Reference](../dbus-api.md) for the complete wire contract.
 >
-> **Backend requirement:** Wi-Fi Direct requires the **`wpa_supplicant`** backend on a P2P-capable adapter (`p2p` in `Device.Capabilities`). `iwd` does not provide P2P. A P2P session and a SoftAP hotspot cannot run concurrently on the same device (`Busy`).
+> **Backend requirement:** Wi-Fi Direct requires the **`wpa_supplicant`** backend on a P2P-capable adapter (`p2p` in `Device.Capabilities`). A P2P session and a SoftAP hotspot cannot run concurrently on the same device (`Busy`).
 
 ---
 
@@ -17,6 +17,8 @@ If a peer initiates a connection to you, or if a consumer connects using WPS `di
 ## 2. Discover Peers and Advertise WFD Subelements
 
 - Call `P2P.Find(timeout_seconds)` (`1..=600`) to start active discovery; listen for `P2P.PeerFound` / `P2P.PeerLost` or query `P2P.GetPeers()`.
+- For continuous discovery, renew before expiry (for example, every 25 seconds for a 30-second timeout). An immediate duplicate shares the current search. Call `StopFind()` when done.
+- After sleep or radio disable, discard stale results and request a fresh search once the radio is usable. If no peers appear, [verify P2P scan events](../hardware-validation.md#wi-fi-direct-discovery-after-suspend-adr-0014).
 - For Miracast / Wi-Fi Display (WFD), call `P2P.SetWfdSubelements(bytes)` (max 1024 bytes; pass empty bytes to clear) to advertise WFD IEs during discovery and group formation.
 
 ---

@@ -15,7 +15,6 @@ Users and embedded appliances need a wireless Access Point (SoftAP / hotspot) mo
 2. **`ApProvider` sub-port (`kestrel-ports`).**
    - `WlanProvider::ap(&self) -> Option<Arc<dyn ApProvider>>` exposes `start_ap`, `stop_ap`, and `ApEvent` (`Started`, `Stopped`, `Failed`, `ClientConnected`, `ClientDisconnected`).
    - `kestrel-wlan-wpa` implements `ApProvider` via `wpa_supplicant` `mode=2` network blocks tagged `id_str="kestrel"` and `StaAuthorized`/`StaDeauthorized` signals, detecting `ap` mode support from `Interface.Capabilities.Modes`.
-   - `kestrel-wlan-iwd` implements `ApProvider` by toggling `net.connman.iwd.Device.Mode` between `"station"` and `"ap"` and calling `net.connman.iwd.AccessPoint.Start`/`Stop` without persisting `/var/lib/iwd/ap/` files. Device identity is anchored on `net.connman.iwd.Device` rather than `Station` so mode switches do not emit spurious `DeviceRemoved` events. Because `iwd`'s D-Bus `AccessPoint.Start(ssid, psk)` accepts WPA2-PSK only, `open` and `wpa3-personal` hotspot requests return `NotSupported` on `iwd`.
 3. **L3 delegation via `SharedSubnet`.**
    - Hotspot binds `L3Intent::SharedSubnet { emit_router: true, masquerade: true }` on a conflict-free `/24` from `SubnetAllocator`, delegating DHCP serving, default router/DNS advertisement, and `IPMasquerade=ipv4` entirely to `systemd-networkd`.
 4. **Northbound API (`com.hihusky.Kestrel.Hotspot`).**
@@ -24,4 +23,4 @@ Users and embedded appliances need a wireless Access Point (SoftAP / hotspot) mo
 ## Consequences
 
 - Hotspot NAT and DHCP require zero netlink sockets, zero iptables/nftables code, and zero Linux capabilities in `kestrel-daemon`.
-- SoftAP blocks left behind by a crash are automatically swept by `id_str="kestrel"` (`wpa_supplicant`), `Device.Mode = "station"` reset (`iwd`), and `10-kestrel-*.network` removal (`systemd-networkd`).
+- On recovery, Kestrel sweeps tagged `wpa_supplicant` blocks and owned `10-kestrel-*.network` files.

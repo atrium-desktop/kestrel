@@ -474,15 +474,13 @@ fn lookup_group(
     None
 }
 
-pub(crate) fn spawn_save_persistent_group(
+pub(crate) async fn save_persistent_group(
     catalog: Catalog,
     group: kestrel_catalog::FormedP2pGroup,
 ) {
-    tokio::spawn(async move {
-        if let Err(error) = catalog.save_formed_p2p_group(group).await {
-            tracing::warn!(%error, "cannot save persistent P2P group");
-        }
-    });
+    if let Err(error) = catalog.save_formed_p2p_group(group).await {
+        tracing::warn!(%error, "cannot save persistent P2P group");
+    }
 }
 
 #[cfg(test)]

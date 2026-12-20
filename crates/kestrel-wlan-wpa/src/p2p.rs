@@ -9,13 +9,40 @@ use std::time::Duration;
 use async_trait::async_trait;
 use kestrel_model::{InterfaceName, MacAddress, P2pPeer, P2pRole, Secret, Ssid, WpsMethod, WpsPin};
 use kestrel_ports::p2p::{
-    P2pConnectRequest, P2pDeviceConfig, P2pEvent, P2pGroupRequest, P2pProvider,
+    DiscoveryId, P2pConnectRequest, P2pDeviceConfig, P2pEvent, P2pGroupRequest, P2pProvider,
     PersistentGroupConnect,
 };
 use kestrel_ports::{PortError, PortResult, Subscription};
 use zbus::{OwnedObjectPath, Variant as Value};
 
 use crate::{MAIN, MAIN_PATH, P2P_DEVICE, PEER, WpaSupplicant, dbus_error, mac_from_bytes};
+
+/// WPA does not tag `FindStopped`. Its signals and method replies arrive on
+/// one connection, but two different tasks process them. Compare their wire
+/// positions so a delayed signal cannot end a later search.
+#[derive(Debug, Default)]
+pub(crate) struct DiscoveryOrder<T> {
+    active: Option<(DiscoveryId, T)>,
+    last_stop: Option<T>,
+}
+
+impl<T: Copy + Ord> DiscoveryOrder<T> {
+    fn started(&mut self, id: DiscoveryId, reply: T) -> bool {
+        if self.last_stop.is_some_and(|stop| stop > reply) {
+            return false;
+        }
+        self.active = Some((id, reply));
+        true
+    }
+
+    pub(crate) fn stopped(&mut self, position: T) -> Option<DiscoveryId> {
+        self.last_stop = self.last_stop.max(Some(position));
+        if self.active.is_some_and(|(_, start)| position > start) {
+            return self.active.take().map(|(id, _)| id);
+        }
+        None
+    }
+}
 
 /// Peer object paths end in the device address as 12 hex digits.
 pub(crate) fn peer_address(path: &OwnedObjectPath) -> Option<MacAddress> {
@@ -207,15 +234,35 @@ impl P2pProvider for WpaSupplicant {
         Ok(())
     }
 
-    async fn find(&self, device: &InterfaceName, timeout: Duration) -> PortResult<()> {
+    async fn find(
+        &self,
+        device: &InterfaceName,
+        id: DiscoveryId,
+        timeout: Duration,
+    ) -> PortResult<()> {
         let proxy = self.p2p_proxy(device).await?;
         let seconds = i32::try_from(timeout.as_secs()).unwrap_or(i32::MAX);
         let args: HashMap<&str, Value<'_>> = HashMap::from([("Timeout", Value::from(seconds))]);
-        proxy
+        let reply = proxy
             .call_method("Find", &(args,))
             .await
-            .map(|_| ())
-            .map_err(dbus_error)
+            .map_err(dbus_error)?;
+        let mut state = self.lock();
+        if !state.interfaces.contains_key(proxy.path()) {
+            return Err(PortError::NotFound(device.to_string()));
+        }
+        if !state
+            .discoveries
+            .entry(device.clone())
+            .or_default()
+            .started(id, reply.recv_position())
+        {
+            self.inner.p2p_events.publish(&P2pEvent::FindStopped {
+                device: device.clone(),
+                id,
+            });
+        }
+        Ok(())
     }
 
     async fn stop_find(&self, device: &InterfaceName) -> PortResult<()> {
@@ -444,6 +491,26 @@ fn extract_wfd_subelements(raw: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_stopped_is_correlated_by_wire_order_even_if_processed_late() {
+        let mut order = DiscoveryOrder::default();
+        assert!(order.started(DiscoveryId(1), 1));
+        assert!(order.started(DiscoveryId(2), 3));
+        assert_eq!(order.stopped(2), None);
+        assert_eq!(order.stopped(4), Some(DiscoveryId(2)));
+        assert_eq!(order.stopped(4), None);
+        assert_eq!(order.stopped(2), None);
+    }
+
+    #[test]
+    fn stop_processed_before_its_own_reply_ends_only_that_search() {
+        let mut order = DiscoveryOrder::default();
+        assert_eq!(order.stopped(3), None);
+        assert!(!order.started(DiscoveryId(1), 2));
+        assert!(order.started(DiscoveryId(2), 4));
+        assert_eq!(order.stopped(5), Some(DiscoveryId(2)));
+    }
 
     #[test]
     fn peer_paths_encode_the_device_address() {

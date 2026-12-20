@@ -334,8 +334,6 @@ pub fn daemon_config(lab: &Lab, dir: &Path) -> PathBuf {
         &config,
         format!(
             r#"
-[wireless]
-backend = "wpa-supplicant"
 
 [l3]
 unit_dir = "{units}"

@@ -24,8 +24,8 @@ networking.
 │ kestrel-ports  (traits)     │ kestrel-model        │ kestrel-store     │
 └───────▲───────────▲─────────┴──────────────────────┴───────▲───────────┘
         │           │                                        │
- kestrel-wlan-wpa  kestrel-wlan-iwd   kestrel-l3-networkd    systemd-creds
- (fi.w1.wpa_supplicant1) (net.connman.iwd) (org.freedesktop.network1)
+ kestrel-wlan-wpa  kestrel-l3-networkd                      systemd-creds
+ (fi.w1.wpa_supplicant1)  (org.freedesktop.network1)
 ```
 
 ## Rules
@@ -131,11 +131,14 @@ AP and its L3 binding in order and releases them in reverse on every exit.
 One radio coordinator task owns all live machine state without awaiting I/O,
 while `kestrel-catalog` owns persisted profiles, sealed credentials,
 certificates, and persistent P2P groups behind serialized store writes.
-Each device (shared by station and hotspot) and each P2P session has a generic
-FIFO `Executor` task that runs its commands strictly in order. A slow backend
-therefore never blocks other devices, and teardown is never reordered. Commands
-return once the backend has *accepted* a request; outcomes (link up, scan
-results, GO negotiation, L3 ready) arrive as events.
+Each device owns two FIFO executors. Station and hotspot share one.
+Successive P2P sessions share the other so teardown precedes the next
+negotiation on that device. Independent queues handle wireless settings,
+profile connection timestamps and persistent group updates. Link, scan,
+negotiation and L3 outcomes arrive as events. Lifetime checks prevent
+retired callbacks from acting on a new owner. See
+[ADR 0015](docs/adr/0015-radio-lifecycle-and-retries.md) for retry semantics
+and the limits of untagged backend events.
 
 Live controller events (`DeviceChanged`, `SessionChanged`, …) and catalog
 events (`ProfileAdded`, `CertAdded`, …) flow over broadcast channels. The D-Bus
@@ -152,11 +155,11 @@ its tag:
 |---|---|---|
 | networkd | unit file `10-kestrel-<link>.network` in `/run/systemd/network` | every such unit, then `Reload` + `ReconfigureLink` |
 | wpa_supplicant | network block `id_str=kestrel` | every tagged block (station and AP); every P2P group interface; every persistent group; every `blob://kestrel-*` |
-| iwd | `KnownNetwork.AutoConnect=false` (set by Kestrel) | every such known network; every AP stopped and `Device.Mode` reset to `station` |
 
 The controller sweeps before starting any machine, and again after releasing
-everything at shutdown. A `kill -9` therefore cannot leak configuration past
-the next start. The e2e suite proves this against the real networkd.
+everything at shutdown. After a crash, startup sweep can recover tagged
+resources when their backends are available. The e2e suite exercises this
+against the real networkd.
 
 ## Persistence
 
@@ -193,6 +196,9 @@ the next start. The e2e suite proves this against the real networkd.
   release L3 and L2 into `Disabled` while preserving `autoconnect_held`. On
   resume (`false`), stations clear pre-sleep failure cooldowns and stale scan
   caches, then immediately scan and autoconnect.
+- The host delivers native sleep notifications to the supplicant once
+  per sleep operation. Kestrel owns the discovery state and expects a
+  fresh search after wake. See [ADR 0017](docs/adr/0017-supplicant-sleep-notifications.md).
 - Hardware rfkill is read from `/sys/class/rfkill` (requiring no
   capabilities) and exposed as `Manager.WirelessHardwareEnabled`. Hardware
   blocks suspend station orchestration without overwriting the user's
@@ -248,7 +254,9 @@ verifies each file against the real tools:
 
 New workflows reuse the same parts:
 
-- **Another L2 or L3 daemon:** implement the port. Nothing above it changes.
+- **Wireless capabilities** belong in the supplicant adapter. Model policy in
+  the machines and exercise it through the ports. See
+  [ADR 0016](docs/adr/0016-wireless-provider.md).
 - **Miracast / WFD:** `P2pDeviceConfig.wfd_subelements` advertises WFD IEs,
   and peers expose theirs. A casting service drives a session through the
   public API, reads `PeerIp`, and runs RTSP itself.

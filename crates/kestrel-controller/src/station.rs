@@ -3,7 +3,7 @@
 //! Station lifecycle driver: executes [`StationCommand`]s against `WlanProvider`,
 //! `L3Provider`, `Catalog`, and `Agent`, and logs connection outcomes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use kestrel_catalog::Catalog;
@@ -54,24 +54,32 @@ pub(crate) struct StationExecContext {
 }
 
 fn fail(
+    scope: &Weak<()>,
     tx: &mpsc::UnboundedSender<Msg>,
     device: &InterfaceName,
     command: StationCommandKind,
     reason: FailureReason,
 ) {
     let _ = tx.send(Msg::StationFailed {
+        scope: scope.clone(),
         device: device.clone(),
         command,
         reason,
     });
 }
 
-pub(crate) async fn execute_job(ctx: &StationExecContext, job: StationJob) {
+pub(crate) async fn execute_job(ctx: &StationExecContext, job: StationJob, scope: &Weak<()>) {
     match job {
         StationJob::Scan { device } => {
             if let Err(error) = ctx.wlan.start_scan(&device).await {
                 tracing::warn!(%device, %error, "scan request failed");
-                fail(&ctx.tx, &device, StationCommandKind::Scan, error.into());
+                fail(
+                    scope,
+                    &ctx.tx,
+                    &device,
+                    StationCommandKind::Scan,
+                    error.into(),
+                );
             }
         }
         StationJob::Associate {
@@ -80,13 +88,14 @@ pub(crate) async fn execute_job(ctx: &StationExecContext, job: StationJob) {
             bssid,
         } => {
             if let Err((command, reason)) = associate(ctx, &device, *profile, bssid).await {
-                fail(&ctx.tx, &device, command, reason);
+                fail(scope, &ctx.tx, &device, command, reason);
             }
         }
         StationJob::Disassociate { device } => {
             if let Err(error) = ctx.wlan.disconnect(&device).await {
                 tracing::warn!(%device, %error, "disassociation failed; the sweep will retry");
                 fail(
+                    scope,
                     &ctx.tx,
                     &device,
                     StationCommandKind::Disassociate,
@@ -96,12 +105,18 @@ pub(crate) async fn execute_job(ctx: &StationExecContext, job: StationJob) {
         }
         StationJob::BindL3 { device, intent } => {
             if let Err(reason) = l3::bind_intent(&*ctx.l3, &device, &intent).await {
-                fail(&ctx.tx, &device, StationCommandKind::BindL3, reason);
+                fail(scope, &ctx.tx, &device, StationCommandKind::BindL3, reason);
             }
         }
         StationJob::UnbindL3 { device } => {
             if let Err(reason) = l3::unbind(&*ctx.l3, None, &device).await {
-                fail(&ctx.tx, &device, StationCommandKind::UnbindL3, reason);
+                fail(
+                    scope,
+                    &ctx.tx,
+                    &device,
+                    StationCommandKind::UnbindL3,
+                    reason,
+                );
             }
         }
     }
@@ -196,6 +211,7 @@ pub(crate) fn plan_job(
     tx: &mpsc::UnboundedSender<Msg>,
     device: &InterfaceName,
     command: &StationCommand,
+    scope: &Weak<()>,
 ) -> Option<StationJob> {
     match command {
         StationCommand::Scan => Some(StationJob::Scan {
@@ -210,6 +226,7 @@ pub(crate) fn plan_job(
                 })
             } else {
                 fail(
+                    scope,
                     tx,
                     device,
                     StationCommandKind::Associate,
@@ -232,6 +249,7 @@ pub(crate) fn plan_job(
                 Some(L3Config::Static(config)) => L3Intent::Static(config),
                 Some(L3Config::Unmanaged) | None => {
                     fail(
+                        scope,
                         tx,
                         device,
                         StationCommandKind::BindL3,
@@ -254,9 +272,11 @@ pub(crate) fn plan_job(
             let kind = *kind;
             let token = *token;
             let after = *after;
+            let scope = scope.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(after).await;
                 let _ = tx.send(Msg::StationTimer {
+                    scope,
                     device,
                     kind,
                     token,
@@ -275,37 +295,33 @@ pub(crate) fn spawn_secret_prompt(
     agent: Option<Arc<dyn Agent>>,
     tx: mpsc::UnboundedSender<Msg>,
     timeout: Duration,
-    device: InterfaceName,
-    profile: WifiProfile,
-    reason: FailureReason,
+    request: SecretRequest,
+    scope: Weak<()>,
 ) {
-    let id = profile.id;
-    let request = SecretRequest {
-        device,
-        profile: id,
-        ssid: profile.ssid,
-        security: profile.security,
-        reason,
-    };
+    let id = request.profile;
     tokio::spawn(async move {
-        match agent {
-            None => {
-                tracing::info!(profile = %id, "secrets required but no agent is registered");
+        let answer = if let Some(agent) = agent {
+            tokio::time::timeout(timeout, agent.request_secret(request)).await
+        } else {
+            tracing::info!(profile = %id, "secrets required but no agent is registered");
+            Ok(None)
+        };
+        if scope.strong_count() == 0 {
+            return;
+        }
+        match answer {
+            Ok(Some(secret)) => {
+                catalog
+                    .supply_agent_secret_if(id, secret, || scope.strong_count() != 0)
+                    .await;
+            }
+            Ok(None) => catalog.notify_secrets_unavailable(id),
+            Err(_) => {
+                tracing::warn!(profile = %id, "agent did not answer in time");
                 catalog.notify_secrets_unavailable(id);
             }
-            Some(agent) => match tokio::time::timeout(timeout, agent.request_secret(request)).await
-            {
-                Ok(Some(secret)) => {
-                    let _ = catalog.supply_agent_secret(id, secret).await;
-                }
-                Ok(None) => catalog.notify_secrets_unavailable(id),
-                Err(_) => {
-                    tracing::warn!(profile = %id, "agent did not answer in time");
-                    catalog.notify_secrets_unavailable(id);
-                }
-            },
         }
-        let _ = tx.send(Msg::SecretPromptFinished(id));
+        let _ = tx.send(Msg::SecretPromptFinished(id, scope));
     });
 }
 

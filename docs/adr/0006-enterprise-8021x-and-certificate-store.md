@@ -18,8 +18,6 @@ Enterprise Wi-Fi (802.1X / WPA2-Enterprise / WPA3-Enterprise using EAP-TLS, PEAP
    - `kestrel-wlan-wpa` provisions CA certificates, client certificates, and private keys via `fi.w1.wpa_supplicant1.Interface.AddBlob` (`blob://kestrel-...`), removing them on `disconnect()` and `sweep()`. Plaintext keys and certificates never touch temporary files.
    - Server verification enforces `ca_cert` (or explicit `system_ca = true`) with optional `domain_suffix_match` and `altsubject_match`. `wpa3-enterprise` enforces `WPA-EAP-SHA256` / `WPA-EAP-SUITE-B-192` with `ieee80211w = 2` and never downgrades to legacy `WPA-EAP`.
    - `EAP` D-Bus signals (`completion` failures and certificate verification errors) map deterministically to `WlanEvent::AuthFailed`.
-4. **Explicit `iwd` backend boundary.**
-   - `iwd` does not support dynamic D-Bus 802.1X provisioning without writing `.8021x` files into `/var/lib/iwd/` (disallowed by `ProtectSystem=strict` and backend statelessness). `kestrel-wlan-iwd` rejects enterprise profiles with `NotSupported` and omits enterprise modes from `Device.SupportedSecurity`.
 
 ## Consequences
 

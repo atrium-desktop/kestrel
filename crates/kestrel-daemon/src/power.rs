@@ -18,7 +18,39 @@ const LOGIND_SERVICE: &str = "org.freedesktop.login1";
 const LOGIND_INTERFACE: &str = "org.freedesktop.login1.Manager";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const RFKILL_POLL: Duration = Duration::from_secs(1);
-const SLEEP_QUEUE_CAPACITY: usize = 64;
+// Keep the latest level and remember whether sleep was entered between
+// reads. A plain boolean watch can hide an entire suspend/resume cycle.
+#[derive(Default, Clone, Copy)]
+struct SleepState {
+    sleeping: bool,
+    cycle: u64,
+}
+
+impl SleepState {
+    fn observe(&mut self, sleeping: bool) -> bool {
+        if self.sleeping == sleeping {
+            return false;
+        }
+        self.sleeping = sleeping;
+        if sleeping {
+            self.cycle = self.cycle.wrapping_add(1);
+        }
+        true
+    }
+
+    fn transitions(self, previous: Self) -> &'static [bool] {
+        match (
+            previous.sleeping,
+            self.sleeping,
+            self.cycle != previous.cycle,
+        ) {
+            (false, false, true) => &[true, false],
+            (false, true, _) => &[true],
+            (true, false, _) => &[false],
+            _ => &[],
+        }
+    }
+}
 
 fn rfkill_dir() -> PathBuf {
     std::env::var_os("KESTREL_RFKILL_DIR")
@@ -111,23 +143,14 @@ pub(crate) async fn watch(
     // Drain `PrepareForSleep` on a dedicated non-blocking bounded task so
     // D-Bus RPCs (such as re-acquiring the sleep inhibitor) never stall
     // `zbus`'s socket reader and queue memory stays bounded.
-    let (sleep_tx, mut sleep_rx) = tokio::sync::mpsc::channel(SLEEP_QUEUE_CAPACITY);
+    let (sleep_tx, mut sleep_rx) = tokio::sync::watch::channel(SleepState::default());
     let drain_handle = stream.map(|mut s| {
         tokio::spawn(async move {
             while let Some(message) = s.next().await {
                 match message {
                     Ok(msg) => {
                         if let Ok(sleeping) = msg.body().deserialize::<bool>() {
-                            match sleep_tx.try_send(sleeping) {
-                                Ok(()) => {}
-                                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                                    tracing::warn!(
-                                        sleeping,
-                                        "PrepareForSleep queue full; dropping stale event"
-                                    );
-                                }
-                                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return,
-                            }
+                            sleep_tx.send_if_modified(|state| state.observe(sleeping));
                         }
                     }
                     Err(error) => {
@@ -142,6 +165,7 @@ pub(crate) async fn watch(
     tokio::spawn(async move {
         let _drain_guard = AbortOnDrop(drain_handle);
         let mut sleep_open = true;
+        let mut previous = SleepState::default();
         let mut inhibitor = initial_inhibitor;
         let mut last_hw = initial_hw;
         let mut interval = tokio::time::interval(RFKILL_POLL);
@@ -160,31 +184,23 @@ pub(crate) async fn watch(
                         }
                     }
                 }
-                sleeping = async {
-                    if sleep_open {
-                        sleep_rx.recv().await
-                    } else {
-                        std::future::pending().await
+                change = sleep_rx.changed(), if sleep_open => {
+                    if change.is_err() {
+                        sleep_open = false;
+                        continue;
                     }
-                } => {
-                    match sleeping {
-                        Some(sleeping) => {
-                            if radio.set_suspended(sleeping).await.is_err() {
-                                return;
-                            }
-                            if sleeping {
-                                // Release the delay inhibitor so logind can
-                                // proceed with suspend now that teardown is
-                                // queued.
-                                drop(inhibitor.take());
-                            } else if inhibitor.is_none() {
-                                inhibitor = acquire_sleep_inhibitor(&connection).await;
-                            }
+                    let current = *sleep_rx.borrow_and_update();
+                    for &sleeping in current.transitions(previous) {
+                        if radio.set_suspended(sleeping).await.is_err() {
+                            return;
                         }
-                        None => {
-                            sleep_open = false;
+                        if sleeping {
+                            drop(inhibitor.take());
+                        } else if inhibitor.is_none() {
+                            inhibitor = acquire_sleep_inhibitor(&connection).await;
                         }
                     }
+                    previous = current;
                 }
             }
         }
@@ -194,6 +210,24 @@ pub(crate) async fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_bursts_preserve_invalidation_and_converge_to_the_latest_level() {
+        let awake = super::SleepState::default();
+        let mut state = awake;
+        for _ in 0..1024 {
+            assert!(state.observe(true));
+            assert!(!state.observe(true));
+            assert!(state.observe(false));
+            assert!(!state.observe(false));
+        }
+        assert_eq!(state.transitions(awake), [true, false]);
+        assert_eq!(state.transitions(state), [] as [bool; 0]);
+        let last = state;
+        state.observe(true);
+        assert_eq!(state.transitions(last), [true]);
+        assert_eq!(last.transitions(state), [false]);
+    }
 
     #[test]
     fn reads_wlan_hard_rfkill_from_sysfs_tree() {

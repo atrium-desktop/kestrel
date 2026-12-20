@@ -1,6 +1,6 @@
 # Kestrel Documentation
 
-Kestrel is a control-plane orchestrator for Linux wireless networking. It coordinates an L2 wireless daemon (`wpa_supplicant` or `iwd`) and an L3 network daemon (`systemd-networkd` with `systemd-resolved`) over D-Bus without competing with either.
+Kestrel is a control-plane orchestrator for Linux wireless networking. It coordinates an L2 wireless daemon (`wpa_supplicant`) and an L3 network daemon (`systemd-networkd` with `systemd-resolved`) over D-Bus without competing with either.
 
 ---
 
@@ -9,7 +9,7 @@ Kestrel is a control-plane orchestrator for Linux wireless networking. It coordi
 | If you want to… | Start here |
 | :--- | :--- |
 | Build, install, and join your first Wi-Fi network | [Getting Started](tutorials/getting-started.md) |
-| Install Kestrel, switch from NetworkManager, or uninstall cleanly | [Install, Switch Backends, and Uninstall](how-to/install-and-migrate.md) |
+| Install Kestrel, switch from NetworkManager, or uninstall cleanly | [Install, Migrate, and Uninstall](how-to/install-and-migrate.md) |
 | Connect to Wi-Fi, tune autoconnect, or set static IP/DNS | [Wi-Fi and Network Profiles](how-to/wifi-and-profiles.md) |
 | Connect to a corporate 802.1X / WPA-Enterprise network | [802.1X Enterprise Wi-Fi and Certificates](how-to/enterprise-8021x.md) |
 | Turn a wireless adapter into a SoftAP hotspot | [Run a Hotspot (SoftAP)](how-to/hotspot.md) |

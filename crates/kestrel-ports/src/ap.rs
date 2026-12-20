@@ -9,9 +9,14 @@ use kestrel_model::{HotspotSecurity, InterfaceName, MacAddress, Secret, Ssid};
 
 use crate::{PortError, PortResult, Subscription};
 
+/// Controller-scoped identity for an AP lifetime, including all callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApId(pub u64);
+
 /// Request to start a SoftAP on a wireless device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApStartRequest {
+    pub id: ApId,
     pub ssid: Ssid,
     pub security: HotspotSecurity,
     pub secret: Option<Secret>,
@@ -22,21 +27,26 @@ pub struct ApStartRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApEvent {
     Started {
+        id: ApId,
         device: InterfaceName,
         frequency: u32,
     },
     Stopped {
+        id: ApId,
         device: InterfaceName,
     },
     Failed {
+        id: ApId,
         device: InterfaceName,
         error: PortError,
     },
     ClientConnected {
+        id: ApId,
         device: InterfaceName,
         mac: MacAddress,
     },
     ClientDisconnected {
+        id: ApId,
         device: InterfaceName,
         mac: MacAddress,
     },

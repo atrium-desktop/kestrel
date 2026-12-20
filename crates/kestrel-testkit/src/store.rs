@@ -14,6 +14,7 @@ use kestrel_ports::{PortError, PortResult};
 /// In-memory profile repository.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryProfiles {
+    save_error: Arc<Mutex<Option<PortError>>>,
     profiles: Arc<Mutex<BTreeMap<ProfileId, WifiProfile>>>,
 }
 
@@ -33,6 +34,12 @@ impl MemoryProfiles {
     }
 }
 
+impl MemoryProfiles {
+    pub fn fail_next_save(&self, error: PortError) {
+        *self.save_error.lock().expect("store") = Some(error);
+    }
+}
+
 #[async_trait]
 impl ProfileRepository for MemoryProfiles {
     async fn load_all(&self) -> PortResult<Vec<WifiProfile>> {
@@ -46,6 +53,9 @@ impl ProfileRepository for MemoryProfiles {
     }
 
     async fn save(&self, profile: &WifiProfile) -> PortResult<()> {
+        if let Some(error) = self.save_error.lock().expect("store").take() {
+            return Err(error);
+        }
         profile
             .validate()
             .map_err(|e| PortError::InvalidArgument(e.to_string()))?;
@@ -99,7 +109,14 @@ impl CertStore for MemoryCerts {
 /// In-memory persistent Wi-Fi Direct group store.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryP2pGroups {
+    save_error: Arc<Mutex<Option<PortError>>>,
     groups: Arc<Mutex<BTreeMap<P2pGroupId, P2pGroupProfile>>>,
+}
+
+impl MemoryP2pGroups {
+    pub fn fail_next_save(&self, error: PortError) {
+        *self.save_error.lock().expect("store") = Some(error);
+    }
 }
 
 #[async_trait]
@@ -115,6 +132,9 @@ impl P2pGroupStore for MemoryP2pGroups {
     }
 
     async fn save(&self, group: &P2pGroupProfile) -> PortResult<()> {
+        if let Some(error) = self.save_error.lock().expect("store").take() {
+            return Err(error);
+        }
         group
             .validate()
             .map_err(|e| PortError::InvalidArgument(e.to_string()))?;
@@ -134,6 +154,7 @@ impl P2pGroupStore for MemoryP2pGroups {
 /// In-memory secret store. For tests only: secrets are not encrypted.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySecrets {
+    get_error: Arc<Mutex<Option<PortError>>>,
     secrets: Arc<Mutex<BTreeMap<SecretKey, ProfileSecrets>>>,
     corrupted: Arc<Mutex<BTreeSet<SecretKey>>>,
 }
@@ -165,6 +186,12 @@ impl MemorySecrets {
     }
 }
 
+impl MemorySecrets {
+    pub fn fail_next_get(&self, error: PortError) {
+        *self.get_error.lock().expect("store") = Some(error);
+    }
+}
+
 #[async_trait]
 impl SecretStore for MemorySecrets {
     fn name(&self) -> &'static str {
@@ -172,6 +199,9 @@ impl SecretStore for MemorySecrets {
     }
 
     async fn get(&self, key: SecretKey) -> PortResult<Option<ProfileSecrets>> {
+        if let Some(error) = self.get_error.lock().expect("store").take() {
+            return Err(error);
+        }
         if self.corrupted.lock().expect("corrupted").remove(&key) {
             return Err(PortError::CorruptSecret(format!(
                 "credential for {} cannot be unsealed",
@@ -201,13 +231,19 @@ impl SecretStore for MemorySecrets {
 #[derive(Debug, Clone, Default)]
 pub struct MemoryState {
     wireless_enabled: Arc<Mutex<Option<bool>>>,
+    write_error: Arc<Mutex<Option<PortError>>>,
 }
 
 impl MemoryState {
     pub fn with(enabled: bool) -> Self {
         Self {
             wireless_enabled: Arc::new(Mutex::new(Some(enabled))),
+            ..Self::default()
         }
+    }
+
+    pub fn fail_next_write(&self, error: PortError) {
+        *self.write_error.lock().expect("state") = Some(error);
     }
 
     pub fn get(&self) -> Option<bool> {
@@ -222,6 +258,9 @@ impl StateStore for MemoryState {
     }
 
     async fn set_wireless_enabled(&self, enabled: bool) -> PortResult<()> {
+        if let Some(error) = self.write_error.lock().expect("state").take() {
+            return Err(error);
+        }
         *self.wireless_enabled.lock().expect("state") = Some(enabled);
         Ok(())
     }

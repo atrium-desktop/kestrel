@@ -1,7 +1,7 @@
 # Hardware validation
 
 The automated suites prove the orchestration logic (unit and property
-tests), the adapters (fake `wpa_supplicant`/iwd on a private bus), and the
+tests), the adapters (fake `wpa_supplicant` on a private bus), and the
 whole stack against the **real systemd-networkd** (the e2e lab). They cannot
 prove driver behaviour. This gate is run by a person with real hardware, and
 its evidence is kept.
@@ -14,8 +14,7 @@ its evidence is kept.
   unit matching the test interface with a lower number than `10-`.
 - `wpa_supplicant` started with D-Bus control and **no saved networks** for
   the interface (the stock `wpa_supplicant.service` running `wpa_supplicant -u`,
-  or `wpa_supplicant -u -i wlp0s20f3 -c /dev/null`), or iwd with
-  `EnableNetworkConfiguration=false`.
+  or `wpa_supplicant -u -i wlp0s20f3 -c /dev/null`).
 - Kestrel's system files installed as described in the README's *Install*
   section (D-Bus policy, polkit actions, tmpfiles), and the credential host
   key created with `systemd-creds setup`. `kestrel.service` must **not**
@@ -50,15 +49,14 @@ hotspot, station association, and DHCP without physical hardware):
 ## Manual matrix
 
 Record the result, `kestrel --json status`, `networkctl status <if>`, and
-the daemon log excerpt for each row. Run every row with
-`--backend wpa-supplicant`, and the station rows with `--backend iwd` as well.
+the daemon log excerpt for each row.
 
 ### Station
 
 | # | Case | Expected |
 |---|------|----------|
 | S1 | WPA2-PSK, DHCP | `connected`; address from the AP; DNS visible in `resolvectl status <if>` |
-| S2 | Transition AP with a `wpa3-personal` profile (wpa_supplicant) | Associates with SAE (`wpa_cli status` shows `key_mgmt=SAE`) |
+| S2 | Transition AP with a `wpa3-personal` profile | Associates with SAE (`wpa_cli status` shows `key_mgmt=SAE`) |
 | S3 | WPA2-only AP with a `wpa3-personal` profile | Never associates (no downgrade); profile stays eligible, no PSK attempt |
 | S4 | Wrong passphrase | `last_failure = auth-failed`; agent prompted once; no retry loop |
 | S5 | Hidden SSID (`--hidden`) | Connects without the SSID in the scan |
@@ -75,7 +73,7 @@ the daemon log excerpt for each row. Run every row with
 | S16 | `kestrel disconnect`, then `kestrel connect` | Disconnect holds autoconnect; bare `kestrel connect` resumes autoconnect |
 | S17 | `kestrel forget <ssid> -y` | Disconnects if active, removes the saved network and its secret, journal logs `station disconnected` |
 
-### Wi-Fi Direct (wpa_supplicant only; via D-Bus `com.hihusky.Kestrel.P2P`)
+### Wi-Fi Direct (via D-Bus `com.hihusky.Kestrel.P2P`)
 
 | # | Case | Expected |
 |---|------|----------|
@@ -100,10 +98,10 @@ the daemon log excerpt for each row. Run every row with
 | H2 | `kestrel hotspot` during H1 | `leases` and `connected_clients` match `networkctl`/the client |
 | H3 | `kestrel hotspot off` | State `stopped`; the station reconnects to its saved network; no `10-kestrel-*` unit for the AP link remains |
 | H4 | Hotspot while a saved network autoconnects | The station goes `disabled`, autoconnect stays held, and the station returns after `hotspot off` |
-| H5 | `kestrel hotspot on kestrel-ap --security open` and `--security wpa3-personal` (both backends) | Both work on `wpa_supplicant` (when the driver supports SAE in AP mode); on `iwd`, every non-`wpa-personal` mode fails with `not-supported` and leaves the AP off |
-| H6 | `kill -9` during an active hotspot, then start the daemon | Log shows the sweep; `Device.Mode` is `station` again (iwd) or the AP block is gone (wpa_supplicant); the station reconnects |
+| H5 | `kestrel hotspot on kestrel-ap --security open` and `--security wpa3-personal` | Open mode works with AP support. WPA3 requires SAE in AP mode. |
+| H6 | Kill the daemon during an active hotspot, then start it | Sweep removes the AP network block and the station reconnects |
 
-### 802.1X / WPA-Enterprise (wpa_supplicant only)
+### 802.1X / WPA-Enterprise
 
 | # | Case | Expected |
 |---|------|----------|
@@ -112,7 +110,6 @@ the daemon log excerpt for each row. Run every row with
 | E3 | Network setting both `--ca-cert` and `--system-ca` | Rejected at CLI / validation; `wpa_supplicant` never sees a half-configured server-verification policy |
 | E4 | `kestrel network add corp-wifi --security wpa3-enterprise --eap tls --identity … --ca-cert ./corp-ca.pem --client-cert ./alice.pem --private-key-file ./alice.key` | `connected`; `wpa_cli` shows the TLS method; no key material appears in `/var/lib/kestrel` or in `journalctl -u kestrel` |
 | E5 | `wpa3-enterprise` profile against a WPA2-Enterprise-only AP | Never associates (no downgrade); failure logged to journal |
-| E6 | Enterprise profile on the iwd backend | `NotSupported`; `Device.SupportedSecurity` omits the enterprise modes |
 | E7 | Host key reset (`systemd-creds setup` forced) with an EAP-TLS profile | Credential quarantined as `*.cred.invalid`; profile reports `secrets-required`; the agent supplies a fresh key |
 
 ## Pass/fail rules
@@ -130,9 +127,6 @@ the daemon log excerpt for each row. Run every row with
 
 ## Known limitations to record
 
-- iwd cannot enforce WPA3-only, OWE-only, or any 802.1X mode; such profiles
-  are rejected with `NotSupported` (S2/S3/E6 apply to wpa_supplicant only),
-  and iwd hotspots accept `wpa-personal` only.
 - A hotspot and a Wi-Fi Direct session cannot share one device: the second
   request fails with `Busy` until the first is torn down.
 - With some drivers and older `wpa_supplicant`, a wrong SAE password does
@@ -158,3 +152,57 @@ the daemon log excerpt for each row. Run every row with
 4. Repeat against a 2.4 GHz peer. Verify at most one frequency fallback,
    no retry on authorization failure, and group cleanup on disconnect.
    Keep content, duration, timing and video rate constant across trials.
+
+## Wi-Fi Direct discovery after suspend (ADR 0014)
+
+1. On a test host, check the [supplicant sleep integration](how-to/install-and-migrate.md#wi-fi-direct-across-sleep)
+   and confirm a known receiver is visible. Record station association,
+   WoWLAN settings, service PIDs and the P2P Device identifier from
+   `iw dev`. Use a local console. The station can disconnect during sleep.
+2. Record `iw event -t`. Start discovery, confirm a scan and a fresh peer
+   on this device, then suspend during discovery. After wake, verify that
+   Kestrel cleared the old finding flag and peers. Wait for normal station
+   association. Do not manually start the P2P Device or restart a service.
+3. For the Wright integration, inspect the journal of the sleep service
+   used. For suspend, run `journalctl -b -u systemd-suspend.service`.
+   Check for exactly one `wpa_supplicant acknowledged suspend` before
+   sleep and one `wpa_supplicant acknowledged resume` afterwards.
+   Missing acknowledgements, timeouts or unexpected duplicates fail the
+   notification check. Inspect the effective units and socket permissions.
+4. Request fresh discovery. Require scan start and completion on the P2P
+   Device, plus a new peer event from the known receiver. Check service
+   PIDs and station continuity during discovery. Repeat the cycle twice.
+   Test the other supported sleep modes separately.
+5. If acknowledgements succeed but no scan occurs, preserve the journal
+   and driver events. On an idle test radio, a single passive scan on an
+   allowed channel can distinguish `ENETDOWN` from an empty result.
+   Substitute the current device ID and legal frequency in MHz.
+
+   ```sh
+   sudo iw wdev "$WDEV" scan trigger freq "$FREQ" passive
+   ```
+
+A successful trigger only means the kernel accepted the scan. A successful
+control reply, a working station or an empty peer list cannot prove P2P
+recovery. See [ADR 0017](adr/0017-supplicant-sleep-notifications.md).
+
+## Lifecycle recovery matrix
+
+Use a spare radio and an isolated test host for disruptive cases. Record
+the device identity, backend version, requests, actual link state, emitted
+events and owned networkd units before and after each step. Never record
+passphrases, sealed credentials or PINs.
+
+| Scenario | Expected evidence |
+|---|---|
+| Repeated suspend and wake with an unanswered pairing prompt | A late approval opens no session. A new request can be authorized. Discovery sees the waiting peer again. |
+| Replace the agent during a credential prompt | The old answer changes no credential. A fresh prompt allows connection. |
+| Remove a device during association, then reuse the name | The old deadline cannot tear down the replacement. |
+| Stop a hotspot twice, restart promptly, then reconnect as a station | Only the new AP owns its gateway and clients. Idle stop leaves the station connected. |
+| Close one P2P session and immediately request another | Teardown runs before the next negotiation. Check group interfaces and subnet ownership after both close. |
+| Restore write access after an injected settings failure | Repeating the toggle persists it without a second live transition. Check the setting after restart. |
+| Repair a changed unit and repeat cleanup after networkd returns | An equal healthy bind avoids another reload. The repaired unit matches the requested intent. A failed reload is retried even if the file is already gone. |
+
+Run the isolated tests before hardware trials. The workspace tests use
+private service doubles for fault injection and do not establish radio
+firmware behavior or receiver playback quality.

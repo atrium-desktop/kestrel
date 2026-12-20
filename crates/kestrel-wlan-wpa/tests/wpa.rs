@@ -14,7 +14,8 @@ use kestrel_model::{
 use kestrel_ports::Subscription;
 use kestrel_ports::ap::{ApEvent, ApStartRequest};
 use kestrel_ports::p2p::{
-    P2pConnectRequest, P2pEvent, P2pGroupRequest, PersistentGroupConnect, RequestedMethod,
+    DiscoveryId, P2pConnectRequest, P2pEvent, P2pGroupRequest, PersistentGroupConnect,
+    RequestedMethod,
 };
 use kestrel_ports::wlan::{ConnectRequest, EnterpriseConnect, LinkStatus, WlanEvent, WlanProvider};
 use kestrel_wlan_wpa::WpaSupplicant;
@@ -226,6 +227,28 @@ async fn sweep_removes_only_kestrel_networks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_supplicant_appears_without_restarting_the_adapter() {
+    let bus = TestBus::start();
+    let wpa = WpaSupplicant::new(bus.connect().await).await.unwrap();
+    let mut events = wpa.subscribe();
+    assert_eq!(wpa.devices().await.unwrap().len(), 0);
+    wpa.sweep().await.unwrap();
+
+    let _service = FakeWpa::start(&bus.address, &["wlan0"]).await.unwrap();
+    next_matching(
+        &mut events,
+        "late station",
+        |event| matches!(event, WlanEvent::DeviceAdded(device) if device.name == wlan0()),
+    )
+    .await;
+    let devices = wpa.devices().await.unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, wlan0());
+    assert!(devices[0].capabilities.p2p);
+    assert!(devices[0].capabilities.access_point);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_restart_removes_and_re_adds_devices() {
     let (_bus, fake, wpa) = setup().await;
     let mut events = WlanProvider::subscribe(&wpa);
@@ -261,7 +284,9 @@ async fn p2p_discovery_negotiation_and_group_lifecycle() {
     .unwrap();
     assert_eq!(fake.device_name().as_deref(), Some("Kestrel test"));
 
-    p2p.find(&wlan0(), Duration::from_secs(10)).await.unwrap();
+    p2p.find(&wlan0(), DiscoveryId(1), Duration::from_secs(10))
+        .await
+        .unwrap();
     let P2pEvent::PeerFound { peer: found, .. } = next_matching(&mut events, "peer", |e| {
         matches!(e, P2pEvent::PeerFound { .. })
     })
@@ -486,7 +511,9 @@ async fn p2p_over_truncated_p2p_dev_interface() {
     let peer = [2, 0, 0, 0, 0xaa, 0x77];
     fake.add_peer(peer, "Android Phone");
 
-    p2p.find(&device, Duration::from_secs(10)).await.unwrap();
+    p2p.find(&device, DiscoveryId(1), Duration::from_secs(10))
+        .await
+        .unwrap();
     let P2pEvent::PeerFound {
         device: found_on,
         peer: found,
@@ -540,6 +567,7 @@ async fn softap_starts_tracks_clients_and_stops_cleanly() {
     ap.start_ap(
         &wlan0(),
         &ApStartRequest {
+            id: kestrel_ports::ap::ApId(1),
             ssid: Ssid::new("kestrel-hotspot").unwrap(),
             security: HotspotSecurity::WpaPersonal,
             secret: Some(Secret::new("hotspot-pass")),
@@ -796,4 +824,64 @@ async fn unsupported_client_config_retries_once_with_supplicant_defaults() {
             .count(),
         2
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discovery_stop_signals_keep_their_identity_on_the_private_bus() {
+    let (_bus, _fake, wpa) = setup().await;
+    let p2p = wpa.p2p().unwrap();
+    let mut events = p2p.subscribe();
+    let device = wlan0();
+    for id in [DiscoveryId(5), DiscoveryId(6)] {
+        p2p.find(&device, id, Duration::from_secs(5)).await.unwrap();
+        p2p.stop_find(&device).await.unwrap();
+        let event = next_matching(&mut events, "stop", |event| {
+            matches!(event, P2pEvent::FindStopped { .. })
+        })
+        .await;
+        assert_eq!(
+            event,
+            P2pEvent::FindStopped {
+                device: device.clone(),
+                id
+            }
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_hotspot_stop_does_not_disconnect_the_station() {
+    let (_bus, fake, backend) = setup().await;
+    let mut events = WlanProvider::subscribe(&backend);
+    backend
+        .connect(&wlan0(), request("cafe", ProfileSecurity::Open, None))
+        .await
+        .unwrap();
+    next_matching(&mut events, "link up", |event| {
+        matches!(
+            event,
+            WlanEvent::Link {
+                status: LinkStatus::Connected { .. },
+                ..
+            }
+        )
+    })
+    .await;
+    let ap = backend.ap().unwrap();
+    let mut ap_events = ap.subscribe();
+    let before = fake.calls();
+    ap.stop_ap(&wlan0()).await.unwrap();
+    ap.stop_ap(&wlan0()).await.unwrap();
+    assert!(ap_events.try_recv().is_err());
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|call| call.contains("Disconnect") || call.contains("Stop"))
+            .count(),
+        before
+            .iter()
+            .filter(|call| call.contains("Disconnect") || call.contains("Stop"))
+            .count()
+    );
+    assert_eq!(fake.network_count(), 1);
 }

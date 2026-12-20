@@ -34,13 +34,13 @@ kestrel hotspot on "kestrel-ap" -d wlp0s20f3 --security wpa3-personal --hidden
 printf '%s\n' "$AP_PASSPHRASE" | kestrel hotspot on "kestrel-ap" --secret-stdin
 ```
 
-Security mode support by backend:
+Available security modes depend on the driver.
 
-| `--security` | `wpa_supplicant` | `iwd` |
-| :--- | :--- | :--- |
-| `wpa-personal` (default, WPA2-PSK) | Supported | Supported |
-| `open` | Supported | Rejected (`NotSupported`) |
-| `wpa3-personal` (SAE only) | Supported (requires driver SAE AP support) | Rejected (`NotSupported`) |
+| `--security` | `wpa_supplicant` |
+| :--- | :--- |
+| `wpa-personal` (default, WPA2-PSK) | Supported |
+| `open` | Supported |
+| `wpa3-personal` (SAE only) | Supported (requires driver SAE AP support) |
 
 ---
 
@@ -86,7 +86,7 @@ kestrel hotspot off
 
 `hotspot off` waits until the hotspot reaches `stopped` by default. Stopping tears down L3, stops the AP, and restores station orchestration so autoconnect resumes automatically (unless station autoconnect was already held before the hotspot started).
 
-If `kestrel-daemon` is killed abruptly (`kill -9`), the next startup sweep removes tagged `wpa_supplicant` AP blocks, resets `iwd` AP-mode devices back to `station`, and deletes the runtime `.network` unit.
+If `kestrel-daemon` is killed abruptly (`kill -9`), the next startup sweep removes tagged `wpa_supplicant` AP blocks and deletes the runtime `.network` unit.
 
 ---
 
@@ -96,7 +96,7 @@ A failed start always rolls back the AP before returning to `stopped`, restoring
 
 | `Failure` | Meaning |
 | :--- | :--- |
-| `not-supported` | Device or backend cannot run an AP with the requested settings (for example `open` or `wpa3-personal` on `iwd`). |
+| `not-supported` | Device or backend cannot run an AP with the requested settings. |
 | `no-subnet` | `[p2p].subnet_pool` in `/etc/kestrel/kestrel.toml` has no free `/24` subnet. |
 | `l3-failed` | `systemd-networkd` failed to configure the shared subnet or DHCP server. |
 | `backend` | The L2 backend failed to bring up the AP; inspect `failure_detail` and `journalctl -u kestrel`. |

@@ -20,7 +20,6 @@ Wireless station lifecycle (scanning, candidate ranking, association, L3 binding
    - Every resource Kestrel creates in an external daemon carries an intrinsic ownership tag:
      - `systemd-networkd`: runtime unit filename prefix `10-kestrel-<link>.network` in `/run/systemd/network`.
      - `wpa_supplicant`: network block `id_str="kestrel"` and P2P group interfaces.
-     - `iwd`: `KnownNetwork` with `AutoConnect=false`.
    - Each adapter implements `sweep()`, executed before starting machines at startup and after releasing resources at shutdown.
 
 ## Consequences

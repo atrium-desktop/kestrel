@@ -60,6 +60,11 @@ pub enum RequestedMethod {
     Pin,
 }
 
+/// Controller-assigned identity of one accepted discovery, never reused on
+/// interface removal or radio power changes during this controller lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiscoveryId(pub u64);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum P2pEvent {
     PeerFound {
@@ -72,6 +77,7 @@ pub enum P2pEvent {
     },
     FindStopped {
         device: InterfaceName,
+        id: DiscoveryId,
     },
     /// A remote peer started GO negotiation with us.
     NegotiationRequest {
@@ -123,7 +129,13 @@ pub trait P2pProvider: Send + Sync + fmt::Debug {
 
     async fn configure(&self, device: &InterfaceName, config: &P2pDeviceConfig) -> PortResult<()>;
 
-    async fn find(&self, device: &InterfaceName, timeout: Duration) -> PortResult<()>;
+    /// Echo `id` on termination, including an early stop during negotiation.
+    async fn find(
+        &self,
+        device: &InterfaceName,
+        id: DiscoveryId,
+        timeout: Duration,
+    ) -> PortResult<()>;
 
     async fn stop_find(&self, device: &InterfaceName) -> PortResult<()>;
 

@@ -11,7 +11,7 @@ use kestrel_model::{
 };
 use kestrel_ports::ap::{ApEvent, ApProvider, ApStartRequest};
 use kestrel_ports::p2p::{
-    P2pConnectRequest, P2pDeviceConfig, P2pEvent, P2pGroupRequest, P2pProvider,
+    DiscoveryId, P2pConnectRequest, P2pDeviceConfig, P2pEvent, P2pGroupRequest, P2pProvider,
     PersistentGroupConnect,
 };
 use kestrel_ports::wlan::{
@@ -70,7 +70,17 @@ pub enum WlanCall {
 }
 
 #[derive(Debug, Default)]
+struct FakeDiscovery {
+    fail_find: Option<PortError>,
+    fail_stop_find: Option<PortError>,
+    discoveries: BTreeMap<InterfaceName, DiscoveryId>,
+    omit_find_stopped: bool,
+    stall_next_find_reply: bool,
+}
+
+#[derive(Debug, Default)]
 struct State {
+    discovery: FakeDiscovery,
     devices: Vec<WlanDevice>,
     visible: Vec<Bss>,
     links: BTreeMap<InterfaceName, LinkStatus>,
@@ -81,6 +91,7 @@ struct State {
     auto_associate: bool,
     /// Start AP automatically after `start_ap`.
     auto_ap: bool,
+    active_ap: BTreeMap<InterfaceName, kestrel_ports::ap::ApId>,
     hardware_enabled: bool,
     fail_connect: Option<PortError>,
     fail_start_ap: Option<PortError>,
@@ -187,6 +198,8 @@ impl FakeWlan {
             let mut state = self.lock();
             state.devices.retain(|d| &d.name != name);
             state.links.remove(name);
+            state.active_ap.remove(name);
+            state.discovery.discoveries.remove(name);
         }
         self.events.publish(&WlanEvent::DeviceRemoved(name.clone()));
     }
@@ -205,6 +218,10 @@ impl FakeWlan {
         self.lock().auto_associate = enabled;
     }
 
+    pub fn ap_id(&self, device: &InterfaceName) -> Option<kestrel_ports::ap::ApId> {
+        self.lock().active_ap.get(device).copied()
+    }
+
     pub fn set_auto_ap(&self, enabled: bool) {
         self.lock().auto_ap = enabled;
     }
@@ -216,6 +233,27 @@ impl FakeWlan {
     pub fn set_hardware_enabled(&self, enabled: bool) {
         self.lock().hardware_enabled = enabled;
         self.events.publish(&WlanEvent::HardwareEnabled(enabled));
+    }
+
+    pub fn fail_next_find(&self, error: PortError) {
+        self.lock().discovery.fail_find = Some(error);
+    }
+
+    pub fn fail_next_stop_find(&self, error: PortError) {
+        self.lock().discovery.fail_stop_find = Some(error);
+    }
+
+    /// Model a backend that starts discovery but never acknowledges the call.
+    pub fn stall_next_find_reply(&self) {
+        self.lock().discovery.stall_next_find_reply = true;
+    }
+
+    pub fn omit_find_stopped(&self, omit: bool) {
+        self.lock().discovery.omit_find_stopped = omit;
+    }
+
+    pub fn discovery_id(&self, device: &InterfaceName) -> Option<DiscoveryId> {
+        self.lock().discovery.discoveries.get(device).copied()
     }
 
     pub fn fail_next_connect(&self, error: PortError) {
@@ -417,8 +455,10 @@ impl ApProvider for FakeWlan {
         if let Some(error) = self.lock().fail_start_ap.take() {
             return Err(error);
         }
+        self.lock().active_ap.insert(device.clone(), request.id);
         if self.lock().auto_ap {
             self.ap_events.publish(&ApEvent::Started {
+                id: request.id,
                 device: device.clone(),
                 frequency: request.frequency.unwrap_or(2412),
             });
@@ -428,9 +468,12 @@ impl ApProvider for FakeWlan {
 
     async fn stop_ap(&self, device: &InterfaceName) -> PortResult<()> {
         self.record(WlanCall::StopAp(device.clone()));
-        self.ap_events.publish(&ApEvent::Stopped {
-            device: device.clone(),
-        });
+        if let Some(id) = self.lock().active_ap.remove(device) {
+            self.ap_events.publish(&ApEvent::Stopped {
+                id,
+                device: device.clone(),
+            });
+        }
         Ok(())
     }
 }
@@ -452,10 +495,28 @@ impl P2pProvider for FakeWlan {
         Ok(())
     }
 
-    async fn find(&self, device: &InterfaceName, _timeout: Duration) -> PortResult<()> {
+    async fn find(
+        &self,
+        device: &InterfaceName,
+        id: DiscoveryId,
+        _timeout: Duration,
+    ) -> PortResult<()> {
         self.require_device(device)?;
         self.record(WlanCall::P2pFind(device.clone()));
-        let peers = self.lock().peers.clone();
+        let (peers, stall) = {
+            let mut state = self.lock();
+            if let Some(error) = state.discovery.fail_find.take() {
+                return Err(error);
+            }
+            state.discovery.discoveries.insert(device.clone(), id);
+            (
+                state.peers.clone(),
+                std::mem::take(&mut state.discovery.stall_next_find_reply),
+            )
+        };
+        if stall {
+            return std::future::pending().await;
+        }
         for peer in peers {
             self.p2p_events.publish(&P2pEvent::PeerFound {
                 device: device.clone(),
@@ -467,9 +528,18 @@ impl P2pProvider for FakeWlan {
 
     async fn stop_find(&self, device: &InterfaceName) -> PortResult<()> {
         self.record(WlanCall::P2pStopFind(device.clone()));
-        self.p2p_events.publish(&P2pEvent::FindStopped {
-            device: device.clone(),
-        });
+        let mut state = self.lock();
+        if let Some(error) = state.discovery.fail_stop_find.take() {
+            return Err(error);
+        }
+        if let Some(id) = state.discovery.discoveries.remove(device)
+            && !state.discovery.omit_find_stopped
+        {
+            self.p2p_events.publish(&P2pEvent::FindStopped {
+                device: device.clone(),
+                id,
+            });
+        }
         Ok(())
     }
 

@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use kestrel_api::client::PeerInfo;
 use kestrel_e2e::{
     Lab, Process, block_on, control, ctl, daemon_config, dbus_client, device_state, enabled,
     fake_calls, fake_wpa, kestrel_daemon, sessions, wait_for,
@@ -214,6 +215,79 @@ fn connect_status_and_autoconnect_work() {
     wait_for("idle after delete", Duration::from_secs(10), || {
         device_state(lab, "wlan0") == "idle"
     });
+}
+
+#[test]
+fn p2p_discovery_requires_a_new_search_after_each_wake() {
+    let Some(setup) = Setup::start() else { return };
+    let lab = &setup.lab;
+    let deadline = Duration::from_secs(10);
+    setup.add_home_profile();
+    setup.wait_connected();
+    control(lab, "AddPeer", &("02:00:00:00:aa:42", "Test Monitor"));
+
+    let search = || {
+        block_on(async {
+            dbus_client(lab)
+                .await
+                .p2p("wlan0")
+                .await
+                .unwrap()
+                .find(30)
+                .await
+                .unwrap();
+        });
+        wait_for("peer found on a fresh search", deadline, || {
+            block_on(async {
+                let p2p = dbus_client(lab).await.p2p("wlan0").await.unwrap();
+                p2p.finding().await.unwrap()
+                    && p2p
+                        .get_peers()
+                        .await
+                        .unwrap()
+                        .iter()
+                        .any(|p| p.1 == "Test Monitor")
+            })
+        });
+    };
+    search();
+    for cycle in 1..=2 {
+        // Duplicate logind notifications must not restart discovery or
+        // let an old peer survive the power transition.
+        control(lab, "SetSleep", &(true,));
+        control(lab, "SetSleep", &(true,));
+        wait_for("discovery stopped before wake", deadline, || {
+            device_state(lab, "wlan0") == "disabled"
+                && fake_calls(lab)
+                    .iter()
+                    .filter(|c| *c == "P2P.StopFind")
+                    .count()
+                    == cycle
+        });
+        control(lab, "SetSleep", &(false,));
+        control(lab, "SetSleep", &(false,));
+        setup.wait_connected();
+        block_on(async {
+            let p2p = dbus_client(lab).await.p2p("wlan0").await.unwrap();
+            assert!(!p2p.finding().await.unwrap());
+            assert_eq!(p2p.get_peers().await.unwrap(), Vec::<PeerInfo>::new());
+        });
+        search();
+    }
+    let discovery: Vec<_> = fake_calls(lab)
+        .into_iter()
+        .filter(|c| matches!(c.as_str(), "P2P.Find" | "P2P.StopFind"))
+        .collect();
+    assert_eq!(
+        discovery,
+        [
+            "P2P.Find",
+            "P2P.StopFind",
+            "P2P.Find",
+            "P2P.StopFind",
+            "P2P.Find"
+        ]
+    );
 }
 
 #[test]

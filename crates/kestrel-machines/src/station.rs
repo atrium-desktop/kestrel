@@ -294,6 +294,10 @@ impl Station {
         &self.held
     }
 
+    pub const fn awaiting_secrets(&self) -> Option<ProfileId> {
+        self.awaiting_secrets
+    }
+
     pub fn snapshot(&self) -> StationSnapshot {
         StationSnapshot {
             state: self.state.clone(),
@@ -435,6 +439,9 @@ impl Station {
     fn profiles_changed(&mut self, now: Instant, profiles: Vec<WifiProfile>) {
         let new: BTreeMap<ProfileId, WifiProfile> =
             profiles.into_iter().map(|p| (p.id, p)).collect();
+        if new == self.profiles {
+            return;
+        }
         let changed: BTreeSet<ProfileId> = new
             .iter()
             .filter(|(id, profile)| {

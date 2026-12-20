@@ -10,7 +10,7 @@ Kestrel uses a six-layer testing pyramid covering sans-IO logic, async runtime o
 | :--- | :--- | :--- |
 | **Model & Machines** | `kestrel-model`, `kestrel-machines` | Unit tests and `proptest` over random event sequences (512 station cases, 1,536 P2P session cases, 512 hotspot cases per run) asserting resource-release invariants. |
 | **Catalog & Controller** | `kestrel-catalog`, `kestrel-controller` | Uses `kestrel-testkit` in-memory fakes with failure injection and paused `tokio::time`. |
-| **Adapters** | `kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-l3-networkd` | Production adapters tested against fake D-Bus daemons on a private `dbus-daemon`; `networkd` JSON parsing tested against captures from systemd 261. |
+| **Adapters** | `kestrel-wlan-wpa`, `kestrel-l3-networkd` | Production adapters tested against fake D-Bus daemons on a private `dbus-daemon`; `networkd` JSON parsing tested against captures from systemd 261. |
 | **API** | `kestrel-api` (`tests/dbus.rs`) | Real D-Bus server, typed client, and client-side agent on a private bus, plus mechanical verification that [`docs/dbus-api.md`](../dbus-api.md) matches every exported interface member. |
 | **Workspace Integration** | `kestrel-tests` (`tests/`) | End-to-end CLI-to-D-Bus-to-controller integration suites over private `dbus-daemon` instances with both in-memory and real disk stores. |
 | **System Files** | `scripts/check-system-files.sh` | Validates `data/` unit, tmpfiles, D-Bus, and polkit files with real systemd/D-Bus tools and runs `kestrel-daemon` inside the unit sandbox. |

@@ -8,7 +8,7 @@ This guide covers building Kestrel from source, running the local quality gate, 
 
 - The repository pins Rust 1.100.0 in `rust-toolchain.toml`. The minimum supported Rust version is 1.89 (Edition 2024).
 - `systemd-networkd`, `systemd-resolved`, and `systemd-creds`.
-- Either `wpa_supplicant` (`-u` D-Bus mode) or `iwd` (`EnableNetworkConfiguration=false`).
+- `wpa_supplicant` with D-Bus support (`-u`).
 - For the e2e lab (`./crates/kestrel-e2e/run.sh`): `unshare --map-auto` (subordinate UID/GID ranges), `nsenter`, `dbus-daemon`, `iproute2`, `systemd-networkd` with the `systemd-network` user, and `systemd-creds --user`.
 
 ---
@@ -54,7 +54,7 @@ KESTREL_LOG=debug ./target/debug/kestrel-daemon \
 GitHub Actions (`.github/workflows/ci.yml`) runs the full quality gate on pushes to `main` and on pull requests:
 
 1. `cargo fmt --all -- --check`
-2. Optional feature matrix checks (`kestrel-api --no-default-features`, `kestrel-api --no-default-features --features client`, `kestrel-wlan-wpa --no-default-features`, `kestrel-wlan-iwd --no-default-features`)
+2. Optional feature matrix checks (`kestrel-api --no-default-features`, `kestrel-api --no-default-features --features client`, `kestrel-wlan-wpa --no-default-features`)
 3. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 4. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
 5. Stage the locked release build with `make install`, compare the installed WPA configuration and documentation, then check `make uninstall` removes all staged files.

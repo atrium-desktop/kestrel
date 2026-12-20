@@ -11,9 +11,9 @@ Requires=dbus.socket
 After=dbus.socket
 # Kestrel drives these daemons over D-Bus; it copes with them starting
 # later, but prefers to find them up.
-Wants=systemd-networkd.service
-After=systemd-networkd.service wpa_supplicant.service iwd.service
-# Kestrel expects exclusive control of wireless interfaces on its backend.
+Wants=systemd-networkd.service wpa_supplicant.service
+After=systemd-networkd.service wpa_supplicant.service
+# Kestrel expects exclusive control of wireless interfaces.
 Conflicts=NetworkManager.service connman.service
 
 [Service]
@@ -30,8 +30,8 @@ WatchdogSec=30s
 TimeoutStopSec=30s
 
 # Runs as root, but with no capabilities at all. Root identity is needed to
-# own the bus name, to talk to wpa_supplicant/iwd under their stock D-Bus
-# policies, to write /run/systemd/network (owned by root), and to use the
+# own the bus name, to talk to wpa_supplicant under its stock D-Bus
+# policy, to write /run/systemd/network (owned by root), and to use the
 # host credential key. No privileged operation remains: Kestrel never
 # touches netlink, sysctls, or devices other than the TPM.
 CapabilityBoundingSet=

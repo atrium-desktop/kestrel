@@ -1,6 +1,6 @@
-# Install, Switch Backends, and Uninstall
+# Install, Migrate, and Uninstall
 
-This guide covers installing Kestrel onto a Linux system, preparing `systemd-networkd` and an L2 wireless daemon (`wpa_supplicant` or `iwd`), migrating off NetworkManager or ConnMan, customizing networkd drop-ins, and uninstalling cleanly.
+This guide covers installing Kestrel onto a Linux system, preparing `systemd-networkd` and an L2 wireless daemon (`wpa_supplicant`), migrating off NetworkManager or ConnMan, customizing networkd drop-ins, and uninstalling cleanly.
 
 ---
 
@@ -11,7 +11,7 @@ This guide covers installing Kestrel onto a Linux system, preparing `systemd-net
 | **Rust toolchain** | 1.89+ (Edition 2024) | Build-time only. The repository pins the development toolchain in `rust-toolchain.toml`. |
 | **systemd / networkd** | `systemd-networkd`, `systemd-resolved`, `systemd-creds` | `DHCPServer.PersistLeases=runtime` requires systemd ≥ 257 (older versions ignore the key). Hotspot NAT masquerading (`IPMasquerade=ipv4`) on systemd 256+ also requires uplink forwarding. |
 | **D-Bus & polkit** | `dbus`, `polkit` | System bus runs `com.hihusky.Kestrel`; polkit authorizes mutating calls. |
-| **L2 wireless daemon** | `wpa_supplicant` (D-Bus `-u`) **or** `iwd` | Exclusive control of wireless interfaces is required. |
+| **L2 wireless daemon** | `wpa_supplicant` (D-Bus `-u`) | Exclusive control of wireless interfaces is required. |
 
 ---
 
@@ -62,59 +62,47 @@ sudo systemd-creds setup
 
 ---
 
-## 4. Choose and Configure the L2 Backend
+## 4. Configure wpa_supplicant
 
-By default, `[wireless].backend = "auto"` selects `wpa_supplicant` if `fi.w1.wpa_supplicant1` is present on the system bus, falls back to `iwd` if `net.connman.iwd` is present, and otherwise waits for `wpa_supplicant`.
-
-See [Backend Capability Matrix](../reference/failures-and-errors.md#4-backend-capability-matrix) to compare features before choosing.
-
-### Option A: `wpa_supplicant` (Recommended)
-
-`wpa_supplicant` supports the full feature set: WPA3-only, OWE, 802.1X enterprise, all SoftAP security modes, and Wi-Fi Direct (P2P / Miracast).
+Kestrel connects to `fi.w1.wpa_supplicant1` on the system bus. The service
+requests `wpa_supplicant.service` at startup and can attach when the bus name
+appears later. Check [wireless capabilities](../reference/failures-and-errors.md#4-backend-capability-matrix)
+for driver requirements.
 
 When supplicant starts without interfaces, Kestrel passes `$PREFIX/share/kestrel/wpa-client.conf` to `CreateInterface`. This enables consideration of client-only P2P channels. Existing interfaces retain their settings across Kestrel restarts. A missing file uses provider defaults. If supplicant returns `UnknownError`, Kestrel logs a warning and retries once without the file.
 
-1. Run the stock D-Bus service (`wpa_supplicant -u`) with **no saved networks** for the managed wireless interfaces:
+Run the stock D-Bus service with no saved networks for managed interfaces.
 
-   ```sh
-   sudo systemctl enable --now wpa_supplicant
-   ```
+```sh
+sudo systemctl enable --now wpa_supplicant
+```
 
-   If your distribution uses a custom command line, launch `wpa_supplicant -u -i <iface> -c /dev/null` or point it at an empty configuration without `network={...}` blocks. Kestrel attaches interfaces over D-Bus and tags every block it creates with `id_str="kestrel"`.
+For a custom service, use `wpa_supplicant -u -i <iface> -c /dev/null` or
+an empty configuration without `network={...}` blocks. Kestrel tags every
+network it creates with `id_str="kestrel"`.
 
-2. To pin `wpa_supplicant` explicitly, set in `/etc/kestrel/kestrel.toml`:
+### Wi-Fi Direct across sleep
 
-   ```toml
-   [wireless]
-   backend = "wpa-supplicant"
-   ```
+For dedicated P2P Devices, arrange for the host to send the supplicant's
+global `SUSPEND` and `RESUME` commands around each sleep operation.
+The Wright package supplies this integration. Keep a single sender.
+The standard D-Bus API still handles all wireless operations by Kestrel.
 
-### Option B: `iwd`
+On Wright, inspect the effective units and check the live socket as root.
 
-`iwd` supports `open` and `wpa-personal` station connections (auto-negotiating WPA2/WPA3) and `wpa-personal` hotspots. It does **not** support forced WPA3-only, OWE-only, 802.1X enterprise profiles, or Wi-Fi Direct.
+```sh
+systemctl cat wpa_supplicant.service systemd-suspend.service
+sudo stat -c '%U %a %n' /run/wpa-supplicant-private /run/wpa-supplicant-private/global
+sudo wpa_cli -g /run/wpa-supplicant-private/global ping
+```
 
-1. Disable `iwd`'s internal L3/DHCP stack in `/etc/iwd/main.conf`:
-
-   ```ini
-   [General]
-   EnableNetworkConfiguration=false
-   ```
-
-2. Restart `iwd`:
-
-   ```sh
-   sudo systemctl enable --now iwd
-   sudo systemctl restart iwd
-   ```
-
-3. Pin `iwd` in `/etc/kestrel/kestrel.toml` if `wpa_supplicant` is also installed:
-
-   ```toml
-   [wireless]
-   backend = "iwd"
-   ```
-
-> **Ownership note for `iwd`:** Kestrel marks `iwd` known networks it provisions with `AutoConnect=false` and sweeps them on startup and shutdown. Do not share an `iwd` instance with manually disabled known networks (`AutoConnect=false`) that you expect to survive a Kestrel restart.
+Expect root ownership, mode 700 on both paths, and `PONG`. A package
+upgrade reloads unit files but an existing process keeps its old arguments.
+Activate the new service at a planned reboot. Check custom service
+overrides for a missing `-g` argument. Keep the global control path
+private even when other tools use per-interface control sockets.
+For other hosts, see [ADR 0017](../adr/0017-supplicant-sleep-notifications.md)
+and the [post-wake checks](../hardware-validation.md#wi-fi-direct-discovery-after-suspend-adr-0014).
 
 ---
 

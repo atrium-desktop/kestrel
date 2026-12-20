@@ -7,9 +7,9 @@ to drive them: a desktop shell, a settings panel, a casting service, a CLI.
 - It is **not** a network manager. It never assigns addresses, runs DHCP,
   edits routes, or writes resolver configuration. It declares what a link
   should be, and **systemd-networkd** (with systemd-resolved) does it.
-- It is **backend-agnostic**. `wpa_supplicant` and iwd are swappable L2
-  providers, and networkd is one L3 provider behind a port. Each daemon is a
-  stateless executor.
+- It uses **`wpa_supplicant`** for station connections, Wi-Fi Direct and
+  hotspots. The controller owns wireless policy and delegates link operations
+  through typed ports.
 - It **owns its state**: saved networks, priorities, autoconnect policy,
   and credentials (encrypted at rest with `systemd-creds`).
 - It **orchestrates Wi-Fi Direct** end to end: discovery, WPS, GO
@@ -41,7 +41,6 @@ systemd-networkd. Real-radio validation is the open gate: see
 | `kestrel-controller` | Live radio controller: drives `kestrel-machines` against ports and catalog, allocates shared L3 subnets, runs per-entity FIFO executors, and sweeps leftovers at start and stop. |
 | `kestrel-store` | Profile, certificate, and persistent-group directories (atomic, 0600) and the `systemd-creds` secret store. |
 | `kestrel-wlan-wpa` | `wpa_supplicant` adapter (station, P2P, SoftAP, 802.1X blobs; signal-driven), plus a fake for tests. |
-| `kestrel-wlan-iwd` | iwd adapter (station and AP mode), plus a fake for tests. |
 | `kestrel-l3-networkd` | systemd-networkd adapter: runtime `.network` units plus `Reload`/`ReconfigureLink`/`Describe`. |
 | `kestrel-api` | `com.hihusky.Kestrel` D-Bus server (ObjectManager, polkit, agents) and typed client. |
 | `kestrel-daemon` | `kestrel-daemon`: settings and composition root. |
@@ -56,7 +55,7 @@ Start at the **[Documentation Hub](docs/index.md)**, or jump directly to a secti
 
 - **[Getting Started](docs/tutorials/getting-started.md)**: build Kestrel, verify with the unprivileged e2e lab, install system files, and join your first Wi-Fi network.
 - **[How-To Guides](docs/how-to/index.md)**:
-  - [Install, Switch Backends, and Uninstall](docs/how-to/install-and-migrate.md) (systemd, `wpa_supplicant`/`iwd`, NetworkManager migration, `.network.d/` drop-ins, rollback)
+  - [Install, Migrate, and Uninstall](docs/how-to/install-and-migrate.md) (systemd, `wpa_supplicant`, NetworkManager migration, `.network.d/` drop-ins, rollback)
   - [Wi-Fi and Network Profiles](docs/how-to/wifi-and-profiles.md) (daily Wi-Fi, priorities, static IP/DNS, unmanaged L3)
   - [802.1X Enterprise Wi-Fi and Certificates](docs/how-to/enterprise-8021x.md) (PEAP, TTLS, EAP-TLS, EAP-PWD, certificate store)
   - [Run a Hotspot (SoftAP)](docs/how-to/hotspot.md)
@@ -96,10 +95,10 @@ sudo systemctl reload dbus
 sudo systemctl enable --now kestrel           # also enables D-Bus activation
 ```
 
-Prerequisites (see [Install, Switch Backends, and Uninstall](docs/how-to/install-and-migrate.md) for full details and rollback):
+Prerequisites (see [Install, Migrate, and Uninstall](docs/how-to/install-and-migrate.md) for full details and rollback):
 - `kestrel.service` declares `Conflicts=NetworkManager.service connman.service`; disable them before enabling Kestrel.
 - `systemd-networkd` and `systemd-resolved` running.
-- Either `wpa_supplicant` with D-Bus control (`wpa_supplicant -u`) and no saved networks, or `iwd` with `EnableNetworkConfiguration=false`.
+- `wpa_supplicant` with D-Bus control (`wpa_supplicant -u`) and no saved networks.
 - Optional administrator `.network.d/` drop-ins for `<link>` go in `/etc/systemd/network/10-kestrel-<link>.network.d/*.conf`.
 
 The unit runs `kestrel-daemon` as root with **no capabilities**, a syscall

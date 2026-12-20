@@ -65,7 +65,11 @@ pub(crate) async fn unbind(
     link: &InterfaceName,
 ) -> Result<(), FailureReason> {
     let result = l3.unbind(link).await;
-    if let Some(allocator) = allocator {
+    // A failed unbind can leave a live DHCP server. Reserve its range
+    // until cleanup is confirmed instead of handing it to another link.
+    if result.is_ok()
+        && let Some(allocator) = allocator
+    {
         allocator
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -90,5 +94,29 @@ pub(crate) fn peer_ip(role: Option<P2pRole>, status: &L3Status) -> Option<IpAddr
                 .or_else(|| status.gateways.first())
                 .copied()
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kestrel_ports::PortError;
+    use kestrel_testkit::FakeL3;
+
+    #[tokio::test]
+    async fn failed_unbind_does_not_reassign_a_possibly_live_subnet() {
+        let link = InterfaceName::new("wlan0").unwrap();
+        let other = InterfaceName::new("wlan1").unwrap();
+        let pool = vec!["192.168.49.0/24".parse().unwrap()];
+        let allocator = Mutex::new(SubnetAllocator::new(pool));
+        let l3 = FakeL3::new();
+        bind_shared_subnet(&l3, &allocator, &link, false, false)
+            .await
+            .unwrap();
+        l3.fail_next_unbind(PortError::Unavailable("networkd restarting".to_owned()));
+        assert!(unbind(&l3, Some(&allocator), &link).await.is_err());
+        assert_eq!(allocator.lock().unwrap().allocate(&other, &[]), None);
+        unbind(&l3, Some(&allocator), &link).await.unwrap();
+        assert!(allocator.lock().unwrap().allocate(&other, &[]).is_some());
     }
 }

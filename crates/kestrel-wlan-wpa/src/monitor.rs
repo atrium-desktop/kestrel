@@ -272,23 +272,23 @@ async fn dispatch(wpa: &WpaSupplicant, message: &zbus::Message) {
         (INTERFACE, "StaAuthorized") => {
             if let Ok(mac_str) = body.deserialize::<String>()
                 && let Some(device) = station(wpa, &path)
-                && wpa.lock().ap_active.contains_key(&device)
+                && let Some((id, _)) = wpa.lock().ap_active.get(&device).copied()
                 && let Ok(mac) = MacAddress::parse(&mac_str)
             {
                 wpa.inner
                     .ap_events
-                    .publish(&ApEvent::ClientConnected { device, mac });
+                    .publish(&ApEvent::ClientConnected { device, id, mac });
             }
         }
         (INTERFACE, "StaDeauthorized") => {
             if let Ok(mac_str) = body.deserialize::<String>()
                 && let Some(device) = station(wpa, &path)
-                && wpa.lock().ap_active.contains_key(&device)
+                && let Some((id, _)) = wpa.lock().ap_active.get(&device).copied()
                 && let Ok(mac) = MacAddress::parse(&mac_str)
             {
                 wpa.inner
                     .ap_events
-                    .publish(&ApEvent::ClientDisconnected { device, mac });
+                    .publish(&ApEvent::ClientDisconnected { device, id, mac });
             }
         }
         (P2P_DEVICE, member) => p2p_signal(wpa, &path, member, message).await,
@@ -426,7 +426,17 @@ async fn p2p_signal(
                 });
             }
         }
-        "FindStopped" => events.publish(&P2pEvent::FindStopped { device }),
+        "FindStopped" => {
+            let mut state = wpa.lock();
+            if let Some(id) = state
+                .discoveries
+                .entry(device.clone())
+                .or_default()
+                .stopped(message.recv_position())
+            {
+                events.publish(&P2pEvent::FindStopped { device, id });
+            }
+        }
         "GONegotiationRequest" => {
             if let Ok((peer_path, password_id, _intent)) =
                 body.deserialize::<(OwnedObjectPath, u16, u8)>()

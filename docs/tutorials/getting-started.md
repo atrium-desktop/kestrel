@@ -14,11 +14,7 @@ Kestrel coordinates existing Linux daemons rather than replacing them:
 - **L3 & DNS**: `systemd-networkd` and `systemd-resolved`.
 - **Credential sealing**: `systemd-creds` (part of `systemd`).
 - **IPC & authorization**: system D-Bus (`dbus`) and `polkit`.
-- **One L2 wireless daemon**:
-  - **`wpa_supplicant` (recommended)**: supports all features (WPA2/WPA3-only, OWE, 802.1X enterprise, SoftAP hotspots in all security modes, and Wi-Fi Direct / Miracast).
-  - **`iwd`**: supports station (`open` and `wpa-personal` with automatic WPA2/WPA3 negotiation) and WPA2-PSK hotspots, with `EnableNetworkConfiguration=false`.
-
-See [Backend Capability Matrix](../reference/failures-and-errors.md#4-backend-capability-matrix) for the exact feature comparison.
+- **Wireless** — `wpa_supplicant` with D-Bus control. See the [capability matrix](../reference/failures-and-errors.md#4-backend-capability-matrix) for driver requirements.
 
 ---
 
@@ -57,7 +53,7 @@ sudo systemd-tmpfiles --create kestrel.conf
 sudo systemd-creds setup
 ```
 
-`kestrel-daemon` works with zero configuration file; defaults apply automatically. To customize settings (such as forcing `backend = "iwd"` or adjusting timeouts), copy the template first:
+Kestrel uses defaults when the configuration file is absent. To adjust timeouts or set a preferred device, copy the template first.
 
 ```sh
 sudo cp /etc/kestrel/kestrel.toml.example /etc/kestrel/kestrel.toml
@@ -79,27 +75,11 @@ sudo cp /etc/kestrel/kestrel.toml.example /etc/kestrel/kestrel.toml
    sudo systemctl enable --now systemd-networkd systemd-resolved
    ```
 
-3. Start your chosen L2 backend so it does not fight Kestrel over saved networks or IP addresses:
+3. Enable the D-Bus service (`wpa_supplicant -u`) with no saved networks for the managed interface.
 
-   - **With `wpa_supplicant`**: enable the stock D-Bus service (`wpa_supplicant -u`) with no saved networks configured for your wireless interface:
-
-     ```sh
-     sudo systemctl enable --now wpa_supplicant
-     ```
-
-   - **With `iwd`**: ensure `/etc/iwd/main.conf` disables iwd's built-in DHCP/IP stack:
-
-     ```ini
-     [General]
-     EnableNetworkConfiguration=false
-     ```
-
-     Then restart `iwd`:
-
-     ```sh
-     sudo systemctl enable --now iwd
-     sudo systemctl restart iwd
-     ```
+   ```sh
+   sudo systemctl enable --now wpa_supplicant
+   ```
 
 4. Reload D-Bus so the new policy and activation files take effect, then enable and start Kestrel:
 
@@ -166,7 +146,7 @@ Your saved profiles and encrypted secrets remain in `/var/lib/kestrel/` until yo
 
 ## Next Steps
 
-- [Install, Switch Backends, and Uninstall](../how-to/install-and-migrate.md): detailed backend setup, `.network.d/` drop-ins, staging with `DESTDIR`/`PREFIX`, and full cleanup.
+- [Install, Migrate, and Uninstall](../how-to/install-and-migrate.md): supplicant setup, `.network.d/` drop-ins, staging with `DESTDIR`/`PREFIX`, and full cleanup.
 - [Wi-Fi and Network Profiles](../how-to/wifi-and-profiles.md): priorities, autoconnect control, hidden networks, static IPv4/IPv6, custom DNS, and forgetting networks.
 - [802.1X Enterprise Wi-Fi and Certificates](../how-to/enterprise-8021x.md): importing CA/client certificates and configuring PEAP, TTLS, EAP-TLS, or EAP-PWD.
 - [Run a Hotspot (SoftAP)](../how-to/hotspot.md): sharing your wireless adapter as an access point.

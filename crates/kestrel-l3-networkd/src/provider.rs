@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -52,14 +52,23 @@ impl Default for NetworkdConfig {
 }
 
 #[derive(Debug)]
+struct Binding {
+    intent: L3Intent,
+    last: Option<L3Status>,
+    // Identity changes even when a link rebinds with identical settings.
+    generation: Arc<()>,
+}
+
+#[derive(Debug)]
 struct Inner {
     connection: zbus::Connection,
     config: NetworkdConfig,
     /// Serializes `bind`, `unbind`, and `sweep` unit mutations so concurrent
     /// calls cannot interleave filesystem writes with `Reload`.
-    op_lock: tokio::sync::Mutex<()>,
-    bound: Mutex<BTreeMap<InterfaceName, L3Intent>>,
-    last: Mutex<BTreeMap<InterfaceName, L3Status>>,
+    // Keep reload obligations until networkd acknowledges them, including
+    // when a previous unbind already deleted its file.
+    op_lock: tokio::sync::Mutex<BTreeSet<InterfaceName>>,
+    bound: Mutex<BTreeMap<InterfaceName, Binding>>,
     events: EventBus<L3Event>,
     monitor_tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
@@ -88,9 +97,8 @@ impl Networkd {
         let inner = Arc::new(Inner {
             connection,
             config,
-            op_lock: tokio::sync::Mutex::new(()),
+            op_lock: tokio::sync::Mutex::new(BTreeSet::new()),
             bound: Mutex::new(BTreeMap::new()),
-            last: Mutex::new(BTreeMap::new()),
             events: EventBus::new(),
             monitor_tasks: Mutex::new(Vec::new()),
         });
@@ -143,7 +151,10 @@ impl Networkd {
                         }
                         if !old_owner.is_empty() {
                             tracing::warn!("systemd-networkd left the bus");
-                            inner.last_lock().clear();
+                            for binding in inner.bound_lock().values_mut() {
+                                binding.last = None;
+                                binding.generation = Arc::default();
+                            }
                         }
                         if !new_owner.is_empty() {
                             tracing::info!("systemd-networkd appeared on the bus");
@@ -169,14 +180,8 @@ impl Networkd {
 }
 
 impl Inner {
-    fn bound_lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<InterfaceName, L3Intent>> {
+    fn bound_lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<InterfaceName, Binding>> {
         self.bound
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn last_lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<InterfaceName, L3Status>> {
-        self.last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -265,6 +270,14 @@ impl Inner {
     }
 
     async fn refresh(&self, link: &InterfaceName) {
+        let generation = {
+            let mut bound = self.bound_lock();
+            let Some(binding) = bound.get_mut(link) else {
+                return;
+            };
+            binding.generation = Arc::default();
+            Arc::downgrade(&binding.generation)
+        };
         let status = match self.describe(link).await {
             Ok(status) => status,
             Err(error) => {
@@ -272,19 +285,12 @@ impl Inner {
                 return;
             }
         };
-        if !self.bound_lock().contains_key(link) {
-            return; // Unbound while we were asking.
-        }
-        let changed = {
-            let mut last = self.last_lock();
-            if last.get(link) == Some(&status) {
-                false
-            } else {
-                last.insert(link.clone(), status.clone());
-                true
-            }
-        };
-        if changed {
+        let mut bound = self.bound_lock();
+        if let Some(binding) = bound.get_mut(link)
+            && generation.strong_count() != 0
+            && binding.last.as_ref() != Some(&status)
+        {
+            binding.last = Some(status.clone());
             tracing::debug!(%link, phase = ?status.phase, "L3 status changed");
             self.events.publish(&L3Event {
                 link: link.clone(),
@@ -328,22 +334,49 @@ impl L3Provider for Networkd {
     async fn bind(&self, link: &InterfaceName, intent: &L3Intent) -> PortResult<()> {
         let contents =
             render(link, intent).map_err(|e| PortError::InvalidArgument(e.to_string()))?;
-        let _guard = self.inner.op_lock.lock().await;
+        let mut pending = self.inner.op_lock.lock().await;
         let path = self.unit_path(link);
         let dir = self.inner.config.unit_dir.clone();
         let write_path = path.clone();
-        tokio::task::spawn_blocking(move || write_unit(&dir, &write_path, contents.as_bytes()))
-            .await
-            .map_err(|e| PortError::Backend(e.to_string()))?
-            .map_err(|e| io_error(&e))?;
-        self.inner.bound_lock().insert(link.clone(), intent.clone());
-        self.inner.last_lock().remove(link);
-        if let Err(error) = self.inner.reload_and_reconfigure(link).await {
+        let same = self.inner.bound_lock().get(link).is_some_and(|b| {
+            b.intent == *intent
+                && !matches!(
+                    b.last.as_ref().map(|s| &s.phase),
+                    Some(kestrel_ports::l3::L3Phase::Failed(_))
+                )
+        });
+        let changed = tokio::task::spawn_blocking(move || {
+            if same && unit_matches(&write_path, contents.as_bytes()) {
+                return Ok(false);
+            }
+            write_unit(&dir, &write_path, contents.as_bytes()).map(|()| true)
+        })
+        .await
+        .map_err(|e| PortError::Backend(e.to_string()))?
+        .map_err(|e| io_error(&e))?;
+        if changed || pending.contains(link) {
             self.inner.bound_lock().remove(link);
-            self.inner.last_lock().remove(link);
-            let _ = tokio::task::spawn_blocking(move || remove_if_present(&path)).await;
-            return Err(error);
+            pending.insert(link.clone());
+            if let Err(error) = self.inner.reload_and_reconfigure(link).await {
+                if let Err(cleanup) = tokio::task::spawn_blocking(move || remove_if_present(&path))
+                    .await
+                    .map_err(|e| PortError::Backend(e.to_string()))?
+                {
+                    tracing::warn!(%link, %cleanup, "cannot remove rejected unit");
+                }
+                return Err(error);
+            }
+            pending.remove(link);
         }
+        // A new consumer still needs a current status, even for an equal bind.
+        self.inner.bound_lock().insert(
+            link.clone(),
+            Binding {
+                intent: intent.clone(),
+                last: None,
+                generation: Arc::default(),
+            },
+        );
         let inner = self.inner.clone();
         let link = link.clone();
         tokio::spawn(async move { inner.refresh(&link).await });
@@ -351,16 +384,19 @@ impl L3Provider for Networkd {
     }
 
     async fn unbind(&self, link: &InterfaceName) -> PortResult<()> {
-        let _guard = self.inner.op_lock.lock().await;
-        self.inner.bound_lock().remove(link);
-        self.inner.last_lock().remove(link);
+        let mut pending = self.inner.op_lock.lock().await;
+        if self.inner.bound_lock().remove(link).is_some() {
+            pending.insert(link.clone());
+        }
         let path = self.unit_path(link);
         let removed = tokio::task::spawn_blocking(move || remove_if_present(&path))
             .await
             .map_err(|e| PortError::Backend(e.to_string()))?
             .map_err(|e| io_error(&e))?;
-        if removed {
+        if removed || pending.contains(link) {
+            pending.insert(link.clone());
             self.inner.reload_and_reconfigure(link).await?;
+            pending.remove(link);
         }
         Ok(())
     }
@@ -378,15 +414,21 @@ impl L3Provider for Networkd {
     }
 
     async fn sweep(&self) -> PortResult<Vec<InterfaceName>> {
-        let _guard = self.inner.op_lock.lock().await;
+        let mut pending = self.inner.op_lock.lock().await;
         let dir = self.inner.config.unit_dir.clone();
         let prefix = self.inner.config.prefix.clone();
-        let swept = tokio::task::spawn_blocking(move || remove_owned_units(&dir, &prefix))
-            .await
-            .map_err(|e| PortError::Backend(e.to_string()))?
-            .map_err(|e| io_error(&e))?;
-        self.inner.bound_lock().clear();
-        self.inner.last_lock().clear();
+        let (swept, result) = tokio::task::spawn_blocking(move || {
+            let mut swept = BTreeSet::new();
+            let result = remove_owned_units(&dir, &prefix, &mut swept);
+            (swept, result)
+        })
+        .await
+        .map_err(|e| PortError::Backend(e.to_string()))?;
+        // An earlier unlink cannot be rediscovered after a later unlink fails.
+        pending.extend(swept);
+        result.map_err(|e| io_error(&e))?;
+        pending.extend(std::mem::take(&mut *self.inner.bound_lock()).into_keys());
+        let swept: Vec<_> = pending.iter().cloned().collect();
         if !swept.is_empty() {
             let manager = self.inner.manager().await?;
             manager
@@ -394,13 +436,23 @@ impl L3Provider for Networkd {
                 .await
                 .map_err(dbus_error)?;
             for link in &swept {
-                if let Ok(Some((ifindex, _))) = self.inner.link(link).await {
-                    let _ = manager.call_method("ReconfigureLink", &(ifindex,)).await;
+                if let Some((ifindex, _)) = self.inner.link(link).await?
+                    && let Err(error) = manager.call_method("ReconfigureLink", &(ifindex,)).await
+                    && !is_no_such_link(&error)
+                {
+                    return Err(dbus_error(error));
                 }
+                pending.remove(link);
             }
         }
         Ok(swept)
     }
+}
+
+fn unit_matches(path: &Path, contents: &[u8]) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| {
+        m.is_file() && m.permissions().mode() & 0o777 == 0o644 && m.len() == contents.len() as u64
+    }) && fs::read(path).is_ok_and(|bytes| bytes == contents)
 }
 
 /// Units must be world-readable: networkd runs as `systemd-network`. They
@@ -447,13 +499,17 @@ fn remove_if_present(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn remove_owned_units(dir: &Path, prefix: &str) -> io::Result<Vec<InterfaceName>> {
+fn remove_owned_units(
+    dir: &Path,
+    prefix: &str,
+    swept: &mut BTreeSet<InterfaceName>,
+) -> io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    let mut swept = Vec::new();
+    let mut failure = None;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -465,27 +521,29 @@ fn remove_owned_units(dir: &Path, prefix: &str) -> io::Result<Vec<InterfaceName>
             .strip_suffix(".network")
             .or_else(|| rest.strip_suffix(".network.tmp"))
             .or_else(|| {
-                rest.strip_suffix(".tmp")
-                    .and_then(|r| r.split(".network.").next())
+                let (link, suffix) = rest.strip_suffix(".tmp")?.rsplit_once(".network.")?;
+                let (pid, sequence) = suffix.split_once('.')?;
+                pid.parse::<u32>().ok()?;
+                sequence.parse::<u64>().ok()?;
+                Some(link)
             });
-        let Some(link) = link else {
+        let Some(link) = link.and_then(|name| InterfaceName::new(name).ok()) else {
             continue;
         };
         match fs::remove_file(entry.path()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            Err(error) => {
+                failure.get_or_insert(error);
+                continue;
+            }
         }
-        if let Ok(link) = InterfaceName::new(link) {
-            swept.push(link);
-        }
+        swept.insert(link);
     }
     if !swept.is_empty() {
         let _ = File::open(dir).and_then(|d| d.sync_all());
     }
-    swept.sort();
-    swept.dedup();
-    Ok(swept)
+    failure.map_or(Ok(()), Err)
 }
 
 fn io_error(error: &io::Error) -> PortError {
@@ -528,10 +586,13 @@ mod tests {
             "10-kestrel-p2p-wlan0-2.network.1234.0.tmp",
             "20-admin.network",
             "10-kestrel-notes.txt",
+            "10-kestrel-notes.tmp",
+            "10-kestrel-admin.network.backup.tmp",
         ] {
             fs::write(tmp.path().join(name), "x").unwrap();
         }
-        let swept = remove_owned_units(tmp.path(), "10-kestrel-").unwrap();
+        let mut swept = BTreeSet::new();
+        remove_owned_units(tmp.path(), "10-kestrel-", &mut swept).unwrap();
         let names: Vec<&str> = swept.iter().map(InterfaceName::as_str).collect();
         assert_eq!(
             names,
@@ -542,7 +603,15 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["10-kestrel-notes.txt", "20-admin.network"]);
+        assert_eq!(
+            left,
+            [
+                "10-kestrel-admin.network.backup.tmp",
+                "10-kestrel-notes.tmp",
+                "10-kestrel-notes.txt",
+                "20-admin.network"
+            ]
+        );
     }
 
     #[test]
@@ -558,9 +627,8 @@ mod tests {
 
     #[test]
     fn missing_unit_dir_is_an_empty_sweep() {
-        assert_eq!(
-            remove_owned_units(Path::new("/nonexistent/kestrel"), "10-kestrel-").unwrap(),
-            Vec::<InterfaceName>::new()
-        );
+        let mut swept = BTreeSet::new();
+        remove_owned_units(Path::new("/nonexistent/kestrel"), "10-kestrel-", &mut swept).unwrap();
+        assert_eq!(swept, BTreeSet::new());
     }
 }

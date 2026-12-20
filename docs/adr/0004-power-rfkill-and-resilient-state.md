@@ -7,7 +7,7 @@
 
 In production desktop deployments, four operational edge cases must be handled deterministically:
 
-1. **System suspend/resume:** When the kernel suspends, PCIe/USB wireless NICs may reset or drop carrier before `wpa_supplicant` or `iwd` notices, causing false `link-lost` backoff or stale scan caches after wake.
+1. **System suspend/resume:** When the kernel suspends, PCIe/USB wireless NICs may reset or drop carrier before `wpa_supplicant` notices, causing false `link-lost` backoff or stale scan caches after wake.
 2. **Hardware rfkill vs software toggle:** Desktop shells must distinguish a user-toggled software `wifi off` from a physical killswitch (`rfkill` hard block), and the user's software toggle must survive daemon restarts and reboots.
 3. **Host/TPM credential key rotation:** Secrets are sealed via `systemd-creds` bound to `kestrel-wifi-<uuid>`. If `/var/lib/systemd/credential.secret` is regenerated or a motherboard/TPM is replaced, existing `.cred` files fail decryption. Failing permanently with a backend storage error wedges autoconnect until the user deletes and recreates the profile.
 

@@ -8,7 +8,6 @@
 # /var/lib/kestrel, with secrets encrypted by systemd-creds.
 
 [wireless]
-backend = "auto"            # auto | wpa-supplicant | iwd
 enabled = true
 # default_device = "wlan0"  # optional preferred wireless interface on multi-radio hosts
 

@@ -90,7 +90,7 @@ has been run with evidence kept.
 ## v0.0.2: D-Bus monitor resilience, wire-faithful wpa_supplicant, and user docs (done)
 
 - Non-blocking D-Bus signal drain/worker split across `kestrel-wlan-wpa`,
-  `kestrel-wlan-iwd`, `kestrel-l3-networkd`, `kestrel-daemon/power`, and
+  `kestrel-l3-networkd`, `kestrel-daemon/power`, and
   `kestrel-cli/agent` with interface/path-scoped `MatchRule`s and unique bus
   owner verification ([ADR-0009](docs/adr/0009-non-blocking-dbus-signal-monitors-and-wire-faithful-adapters.md)).
 - Wire-faithful `wpa_supplicant` adapter and `FakeWpa`: native
@@ -109,7 +109,7 @@ has been run with evidence kept.
 - Sans-IO station, P2P session, and SoftAP hotspot state machines with
   property-tested rollback invariants.
 - Ports and adapters for `wpa_supplicant` (station, P2P, SoftAP, 802.1X blobs,
-  signal-driven), `iwd` (station and AP mode), and `systemd-networkd`
+  signal-driven), and `systemd-networkd`
   (runtime units, `Describe()` status, DHCP server leases).
 - Profiles with priorities and autoconnect, plus 802.1X / WPA-Enterprise
   (EAP-TLS/PEAP/TTLS/PWD), a managed public certificate store, and sealed

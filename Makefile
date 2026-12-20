@@ -31,7 +31,6 @@ check:
 	$(CARGO) check -p kestrel-api --no-default-features
 	$(CARGO) check -p kestrel-api --no-default-features --features client
 	$(CARGO) check -p kestrel-wlan-wpa --no-default-features
-	$(CARGO) check -p kestrel-wlan-iwd --no-default-features
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --workspace --no-deps
 	./scripts/check-system-files.sh

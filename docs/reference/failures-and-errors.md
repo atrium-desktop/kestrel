@@ -45,7 +45,7 @@ The `kestrel` CLI prints the short error name (after the last `.`) followed by t
 | `InvalidArgument` | Input failed validation (for example: malformed SSID, invalid CIDR, conflicting `--ca-cert` + `--system-ca`, or out-of-range frequency/intent). |
 | `AccessDenied` | Polkit denied authorization for the calling user/session. |
 | `Storage` | Failed to read or write persistent state under `/var/lib/kestrel/`. |
-| `Backend` | Underlying L2 (`wpa_supplicant` / `iwd`) or L3 (`systemd-networkd`) daemon error. |
+| `Backend` | Underlying L2 (`wpa_supplicant`) or L3 (`systemd-networkd`) daemon error. |
 | `Stopped` | `kestrel-daemon` is shutting down. |
 
 ---
@@ -68,17 +68,17 @@ Read-only D-Bus calls require no polkit authorization. Root is always authorized
 
 Kestrel never silently weakens a requested security mode. If a backend cannot enforce a mode, `Device.SupportedSecurity` omits it and operations fail cleanly with `NotSupported`.
 
-| Feature / Security Mode | `wpa_supplicant` | `iwd` |
-| :--- | :--- | :--- |
-| Station: `open` | Yes | Yes |
-| Station: `owe` (OWE-only, no downgrade) | Yes (driver-dependent) | No (`NotSupported`) |
-| Station: `wpa-personal` (WPA2 / WPA3 transition) | Yes | Yes (auto-negotiates WPA2/WPA3) |
-| Station: `wpa3-personal` (SAE-only, no downgrade) | Yes (driver-dependent) | No (`NotSupported`) |
-| Station: `wpa-enterprise` (802.1X) | Yes | No (`NotSupported`) |
-| Station: `wpa3-enterprise` (802.1X SHA-256 / Suite-B) | Yes (driver-dependent) | No (`NotSupported`) |
-| Hotspot (SoftAP): `wpa-personal` | Yes (AP-capable driver) | Yes (AP-capable driver) |
-| Hotspot (SoftAP): `open` | Yes (AP-capable driver) | No (`NotSupported`) |
-| Hotspot (SoftAP): `wpa3-personal` (SAE AP) | Yes (driver-dependent) | No (`NotSupported`) |
-| Wi-Fi Direct (P2P) & persistent groups | Yes (P2P-capable driver) | No (`NotSupported`) |
-| Miracast / Wi-Fi Display (WFD) subelements | Yes (P2P-capable driver) | No (`NotSupported`) |
-| Required daemon configuration | `wpa_supplicant -u` with no saved networks | `/etc/iwd/main.conf`: `EnableNetworkConfiguration=false` |
+| Feature / Security Mode | `wpa_supplicant` |
+| :--- | :--- |
+| Station: `open` | Yes |
+| Station: `owe` (OWE-only, no downgrade) | Yes (driver-dependent) |
+| Station: `wpa-personal` (WPA2 / WPA3 transition) | Yes |
+| Station: `wpa3-personal` (SAE-only, no downgrade) | Yes (driver-dependent) |
+| Station: `wpa-enterprise` (802.1X) | Yes |
+| Station: `wpa3-enterprise` (802.1X SHA-256 / Suite-B) | Yes (driver-dependent) |
+| Hotspot (SoftAP): `wpa-personal` | Yes (AP-capable driver) |
+| Hotspot (SoftAP): `open` | Yes (AP-capable driver) |
+| Hotspot (SoftAP): `wpa3-personal` (SAE AP) | Yes (driver-dependent) |
+| Wi-Fi Direct (P2P) & persistent groups | Yes (P2P-capable driver) |
+| Miracast / Wi-Fi Display (WFD) subelements | Yes (P2P-capable driver) |
+| Required daemon configuration | `wpa_supplicant -u` with no saved networks |

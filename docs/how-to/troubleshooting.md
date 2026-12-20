@@ -10,7 +10,7 @@ Gather the current view across Kestrel, systemd, networkd, DNS, and rfkill:
 
 ```sh
 kestrel status
-systemctl status kestrel systemd-networkd systemd-resolved wpa_supplicant iwd
+systemctl status kestrel systemd-networkd systemd-resolved wpa_supplicant
 journalctl -u kestrel -n 100 --no-pager
 networkctl list
 networkctl status wlp0s20f3
@@ -60,11 +60,8 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
 
 ### `kestrel status` shows no wireless devices
 
-- **Cause 1: Neither `wpa_supplicant` nor `iwd` is running on the system D-Bus.**
-  - **Fix:** Start your chosen L2 daemon (`sudo systemctl enable --now wpa_supplicant` or `iwd`). Confirm `kestrel-daemon` picked the right backend in `journalctl -u kestrel` (`starting Kestrel wireless=...`).
-- **Cause 2: `backend = "auto"` picked the wrong daemon when both are running.**
-  - **Fix:** `auto` prefers `wpa_supplicant` over `iwd`. Set `[wireless].backend = "iwd"` or `"wpa-supplicant"` explicitly in `/etc/kestrel/kestrel.toml` and restart `kestrel`.
-- **Cause 3: Hardware rfkill switch is blocking Wi-Fi.**
+- Check that `wpa_supplicant` owns `fi.w1.wpa_supplicant1` with `busctl --system status fi.w1.wpa_supplicant1`. If absent, inspect `journalctl -u wpa_supplicant` and start the D-Bus service.
+- Check the hardware rfkill switch.
   - **Fix:** Check `rfkill list` and `kestrel status` (which prints `(rfkill: hard-blocked)`). Toggle the physical switch or firmware key, or unblock soft rfkill with `rfkill unblock wifi`.
 
 ### `kestrel status <iface>` shows `idle` / `offline` even though Wi-Fi is already connected
@@ -84,14 +81,14 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
 
 ### `NotSupported` on WPA3-only, OWE, 802.1X, P2P, or Hotspot
 
-- **Cause:** The active backend or wireless driver cannot enforce the requested mode. In particular, `iwd` does not support forced `wpa3-personal`, `owe`, `wpa-enterprise`, `wpa3-enterprise`, Wi-Fi Direct, or non-WPA2 hotspots (`open` / `wpa3-personal`).
+The driver or supplicant build may lack the requested mode.
 - **Fix:** Inspect what the adapter and backend actually advertise:
 
   ```sh
   kestrel --json status | jq '.devices[] | {interface, capabilities, supported_security}'
   ```
 
-  Switch to `wpa_supplicant` if you require 802.1X, Wi-Fi Direct, strict WPA3/OWE enforcement, or open/WPA3 hotspots.
+  Check the driver capabilities and the features enabled in the installed supplicant build.
 
 ### `Busy` when starting a hotspot, P2P session, agent, or deleting a certificate
 
@@ -105,8 +102,6 @@ Remove the override with `sudo systemctl revert kestrel && sudo systemctl restar
   - **Fix:** `sudo systemctl enable --now systemd-networkd systemd-resolved`.
 - **Cause 2: Another `.network` file matched the interface first.** `systemd-networkd` applies the lexically first matching `.network` file; Kestrel writes `10-kestrel-<link>.network` in `/run/systemd/network`.
   - **Fix:** Run `networkctl status <iface>` and inspect the `Network File:` line. If a file with prefix `< 10-` (such as `05-wlan.network`) matched instead, remove or renumber it.
-- **Cause 3: `iwd` is running with `EnableNetworkConfiguration=true`.**
-  - **Fix:** Set `EnableNetworkConfiguration=false` in `/etc/iwd/main.conf` and restart `iwd`.
 - **Cause 4: Static profile or DHCP server issue.**
   - **Fix:** Inspect `journalctl -u systemd-networkd -n 50` and verify static gateway/address settings or router DHCP availability.
 

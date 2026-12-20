@@ -22,7 +22,6 @@ kestrel-l3-networkd.workspace = true
 kestrel-model.workspace = true
 kestrel-ports.workspace = true
 kestrel-store.workspace = true
-kestrel-wlan-iwd.workspace = true
 kestrel-wlan-wpa.workspace = true
 serde.workspace = true
 thiserror.workspace = true

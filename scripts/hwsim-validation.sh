@@ -80,7 +80,6 @@ echo "Using kernel hwsim interfaces: AP=$AP_IF STA=$STA_IF" | tee "$ARTIFACTS/ra
 
 cat > "$ARTIFACTS/kestrel.toml" <<EOF
 [wireless]
-backend = "wpa-supplicant"
 enabled = true
 
 [l3]

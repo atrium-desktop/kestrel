@@ -454,7 +454,6 @@ dependencies = [
  "kestrel-model",
  "kestrel-ports",
  "kestrel-store",
- "kestrel-wlan-iwd",
  "kestrel-wlan-wpa",
  "serde",
  "tempfile",
@@ -566,20 +565,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "zbus",
-]
-
-[[package]]
-name = "kestrel-wlan-iwd"
-version = "0.0.9"
-dependencies = [
- "async-trait",
- "futures-util",
- "kestrel-model",
- "kestrel-ports",
- "kestrel-wlan-iwd",
- "tokio",
- "tracing",
  "zbus",
 ]
 

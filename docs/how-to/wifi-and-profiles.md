@@ -65,7 +65,7 @@ Useful options:
   kestrel connect "HomeWiFi" --ask-secret
   ```
 
-> `wpa3-personal` enforces SAE-only authentication and never downgrades to WPA2. Use `wpa-personal` for WPA2 or WPA2/WPA3 transition networks (and whenever using the `iwd` backend).
+> `wpa3-personal` enforces SAE-only authentication and never downgrades to WPA2. Use `wpa-personal` for WPA2 or WPA2/WPA3 transition networks.
 
 ---
 

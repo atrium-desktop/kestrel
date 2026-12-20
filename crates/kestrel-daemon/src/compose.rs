@@ -16,7 +16,6 @@ use kestrel_ports::wlan::WlanProvider;
 use kestrel_store::{
     CertDirectory, CredsScope, P2pGroupDirectory, ProfileDirectory, StateFile, SystemdCredsStore,
 };
-use kestrel_wlan_iwd::Iwd;
 use kestrel_wlan_wpa::WpaSupplicant;
 use thiserror::Error;
 use tokio::signal::unix::{SignalKind, signal};
@@ -25,9 +24,7 @@ use tokio::task::JoinHandle;
 use crate::no_l3::NoL3;
 use crate::notify::{notify, watchdog_interval};
 use crate::power;
-use crate::settings::{
-    Authorization, L3Backend, SecretBackend, Settings, SettingsError, WirelessBackend,
-};
+use crate::settings::{Authorization, L3Backend, SecretBackend, Settings, SettingsError};
 
 #[derive(Debug, Error)]
 pub(crate) enum DaemonError {
@@ -50,48 +47,6 @@ async fn connect(bus: &str) -> Result<zbus::Connection, DaemonError> {
             bus: bus.to_owned(),
             source,
         })
-}
-
-async fn has_owner(connection: &zbus::Connection, name: &str) -> bool {
-    let Ok(proxy) = zbus::fdo::DBusProxy::new(connection).await else {
-        return false;
-    };
-    match zbus::names::BusName::try_from(name) {
-        Ok(name) => proxy.name_has_owner(name).await.unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
-async fn wireless(
-    settings: &Settings,
-    connection: &zbus::Connection,
-) -> Result<Arc<dyn WlanProvider>, DaemonError> {
-    let backend = match settings.wireless.backend {
-        WirelessBackend::Auto => {
-            if has_owner(connection, "fi.w1.wpa_supplicant1").await {
-                WirelessBackend::WpaSupplicant
-            } else if has_owner(connection, "net.connman.iwd").await {
-                WirelessBackend::Iwd
-            } else {
-                tracing::warn!(
-                    "neither wpa_supplicant nor iwd is running; waiting for wpa_supplicant"
-                );
-                WirelessBackend::WpaSupplicant
-            }
-        }
-        explicit => explicit,
-    };
-    let backend_error = |e: kestrel_ports::PortError| DaemonError::Backend(e.to_string());
-    Ok(match backend {
-        WirelessBackend::Iwd => {
-            Arc::new(Iwd::new(connection.clone()).await.map_err(backend_error)?)
-        }
-        WirelessBackend::WpaSupplicant | WirelessBackend::Auto => Arc::new(
-            WpaSupplicant::new(connection.clone())
-                .await
-                .map_err(backend_error)?,
-        ),
-    })
 }
 
 async fn l3(
@@ -118,7 +73,11 @@ pub(crate) async fn run(config: &Path, bus: &str) -> Result<(), DaemonError> {
     let settings = Settings::load(config)?;
     let connection = connect(bus).await?;
 
-    let wlan = wireless(&settings, &connection).await?;
+    let wlan = Arc::new(
+        WpaSupplicant::new(connection.clone())
+            .await
+            .map_err(|error| DaemonError::Backend(error.to_string()))?,
+    );
     let l3 = l3(&settings, &connection).await?;
     let profiles: Arc<dyn ProfileRepository> =
         Arc::new(ProfileDirectory::new(&settings.storage.profiles));

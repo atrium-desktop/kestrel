@@ -48,7 +48,7 @@ API version 1. Breaking changes bump the version and bus name.
 | `WirelessHardwareEnabled` | property `b` | `false` when hardware rfkill blocks wireless |
 | `OnlineState` | property `s` | `offline`, `partial`, `online`, or `unknown` |
 | `DefaultDevice` | property `s` | administrator-configured `[wireless].default_device` interface name, or empty string when unset |
-| `SetWirelessEnabled(enabled)` | `b → ()` | `toggle-wireless` |
+| `SetWirelessEnabled(enabled)` | `b → ()` | `toggle-wireless`. A persistence error leaves the live setting in effect. Repeat the same request to retry saving it. |
 | `AddProfile(settings, secret)` | `a{sv} a{ss} → o` | `modify-profiles`; `secret` maps `passphrase`, `private_key`, and `private_key_password`; an empty bundle means none (the agent is asked on first use) |
 | `ImportCertificate(name, pem)` | `s s → o` | `modify-profiles`; imports a public X.509 PEM certificate or CA bundle and returns its object path |
 | `RegisterAgent(path)` | `o → ()` | `register-agent`; one agent at a time (`Busy`), dropped when its owner leaves the bus |
@@ -91,9 +91,9 @@ API version 1. Breaking changes bump the version and bus name.
 
 | Member | Signature | Notes |
 |---|---|---|
-| `Finding` | property `b` | |
-| `Find(timeout_seconds)` | `u` | `connect`; 1..=600 |
-| `StopFind()` | | `connect` |
+| `Finding` | property `b` | Backend accepted discovery and its deadline has not expired. Does not establish scan success. |
+| `Find(timeout_seconds)` | `u` | `connect`, 1..=600. Equal concurrent starts share a result. Same-timeout repeats within one second of acceptance are coalesced. Later calls renew discovery. Conflicting in-flight changes return `Busy`. |
+| `StopFind()` | | `connect`. Idempotent for an idle P2P device, including during radio suspension. |
 | `SetWfdSubelements(subelements)` | `ay` | `connect`; Wi-Fi Display subelements advertised during discovery and group formation (empty disables WFD; max 1024 bytes) |
 | `GetPeers()` | `→ a(sssay)` | `(address, name, device type, WFD subelements)` |
 | `Connect(peer, method, pin, go_intent, persistent)` | `s s s y b → o` | `connect`; `method` is `pbc`, `display` (PIN goes to the agent), or `keypad` (enter `pin`); `go_intent` is 0..=15, or 255 for the default; `persistent` saves the group for WPS-free reconnection. One session per device (`Busy`). |
@@ -114,7 +114,7 @@ API version 1. Breaking changes bump the version and bus name.
 | `Leases` | `a(ss)` | `(ipv4_address, client_mac)` served by the hotspot's DHCP server |
 | `ConnectedClients` | `as` | associated client MAC addresses |
 | `Failure`, `FailureDetail` | `s` | |
-| `Start(settings, secret)` | `a{sv} s` | `hotspot`; settings keys are `ssid` (required), `security`, `frequency`, `hidden`. `secret` is required for `wpa-personal` and `wpa3-personal`. Starting a hotspot takes the radio away from the station and refuses while a P2P session is active (`Busy`). |
+| `Start(settings, secret)` | `a{sv} s` | `hotspot`; settings keys are `ssid` (required), `security`, `frequency`, `hidden`. `secret` is required for `wpa-personal` and `wpa3-personal`. Starting a hotspot takes the radio away from the station and returns `Busy` during P2P discovery, a P2P session or an existing hotspot. |
 | `Stop()` | | `hotspot`; releases L3 and restores station operation |
 
 ## `…/Certificate/<id>`: `com.hihusky.Kestrel.Certificate`

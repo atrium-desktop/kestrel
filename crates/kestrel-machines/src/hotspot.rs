@@ -258,6 +258,9 @@ impl Hotspot {
     }
 
     fn start(&mut self, config: ModelHotspotConfig) {
+        if self.active_config.as_ref() == Some(&config) {
+            return;
+        }
         if self.state.is_active_or_starting() {
             self.teardown();
         }
@@ -313,6 +316,31 @@ mod tests {
             frequency: Some(2412),
             hidden: false,
         }
+    }
+
+    #[test]
+    fn duplicate_start_and_stop_preserve_the_active_binding_and_deadline() {
+        let mut h = Hotspot::new(HotspotConfig::default());
+        let now = Instant::now();
+        h.handle(now, HotspotInput::Start(sample_config()));
+        assert_eq!(h.handle(now, HotspotInput::Start(sample_config())), []);
+        h.handle(now, HotspotInput::ApStarted { frequency: 2412 });
+        h.handle(now, HotspotInput::L3Ready);
+        let active = h.snapshot();
+        for event in [
+            HotspotInput::Start(sample_config()),
+            HotspotInput::ApStarted { frequency: 2412 },
+            HotspotInput::L3Ready,
+        ] {
+            assert_eq!(h.handle(now, event), []);
+            assert_eq!(h.snapshot(), active);
+        }
+        assert_eq!(
+            h.handle(now, HotspotInput::Stop),
+            [HotspotCommand::UnbindL3, HotspotCommand::StopAp]
+        );
+        assert_eq!(h.handle(now, HotspotInput::Stop), []);
+        assert_eq!(h.handle(now, HotspotInput::ApStopped), []);
     }
 
     #[test]

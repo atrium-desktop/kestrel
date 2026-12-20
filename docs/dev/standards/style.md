@@ -30,4 +30,4 @@ This document specifies the style guide, Markdown conventions, and hyperlink sta
 
 1. **Pragmatic and Objective**: Write in active, direct, and unambiguous language.
 2. **Mechanisms Over Aspirations**: When describing behavioral constraints, describe the concrete enforcing mechanism (state machine transition, D-Bus error, systemd unit directive, or test assertion) rather than vague prose.
-3. **Current Crate & Binary Names**: Always use current workspace crate names (`kestrel-model`, `kestrel-machines`, `kestrel-ports`, `kestrel-catalog`, `kestrel-controller`, `kestrel-store`, `kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-l3-networkd`, `kestrel-api`, `kestrel-daemon`, `kestrel-cli`, `kestrel-testkit`, `kestrel-e2e`, `kestrel-tests`) and binary names (`kestrel-daemon`, `kestrel`).
+3. **Current Crate & Binary Names**: Always use current workspace crate names (`kestrel-model`, `kestrel-machines`, `kestrel-ports`, `kestrel-catalog`, `kestrel-controller`, `kestrel-store`, `kestrel-wlan-wpa`, `kestrel-l3-networkd`, `kestrel-api`, `kestrel-daemon`, `kestrel-cli`, `kestrel-testkit`, `kestrel-e2e`, `kestrel-tests`) and binary names (`kestrel-daemon`, `kestrel`).

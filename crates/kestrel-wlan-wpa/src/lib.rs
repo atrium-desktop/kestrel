@@ -88,6 +88,8 @@ pub(crate) enum ApState {
     Starting(u32),
     /// AP reached `"completed"` and `ApEvent::Started` has been emitted.
     Running(u32),
+    /// Keep ownership until disconnect and network removal both succeed.
+    Stopping,
 }
 
 #[derive(Debug, Clone)]
@@ -103,8 +105,9 @@ pub(crate) struct State {
     pub(crate) links: BTreeMap<InterfaceName, LinkStatus>,
     pub(crate) macs: HashMap<InterfaceName, MacAddress>,
     pub(crate) peers: HashMap<OwnedObjectPath, P2pPeerState>,
+    pub(crate) discoveries: HashMap<InterfaceName, p2p::DiscoveryOrder<zbus::message::Sequence>>,
     pub(crate) iface_caps: HashMap<InterfaceName, IfaceCaps>,
-    pub(crate) ap_active: HashMap<InterfaceName, ApState>,
+    pub(crate) ap_active: HashMap<InterfaceName, (kestrel_ports::ap::ApId, ApState)>,
     pub(crate) known_groups: HashMap<OwnedObjectPath, (InterfaceName, bool)>,
     pub(crate) self_persistent_groups: HashSet<OwnedObjectPath>,
     pub(crate) suppress_persistent_added: usize,
@@ -477,14 +480,12 @@ impl WpaSupplicant {
             state.known_groups.remove(path);
             let mut stopped_ap = None;
             if let Some(iface) = &removed {
+                state.discoveries.remove(&iface.ifname);
                 state.links.remove(&iface.ifname);
                 state.macs.remove(&iface.ifname);
                 state.iface_caps.remove(&iface.ifname);
-                if matches!(
-                    state.ap_active.remove(&iface.ifname),
-                    Some(ApState::Running(_))
-                ) {
-                    stopped_ap = Some(iface.ifname.clone());
+                if let Some((id, _)) = state.ap_active.remove(&iface.ifname) {
+                    stopped_ap = Some((iface.ifname.clone(), id));
                 }
                 state
                     .peers
@@ -492,8 +493,10 @@ impl WpaSupplicant {
             }
             (removed, stopped_ap)
         };
-        if let Some(device) = stopped_ap {
-            self.inner.ap_events.publish(&ApEvent::Stopped { device });
+        if let Some((device, id)) = stopped_ap {
+            self.inner
+                .ap_events
+                .publish(&ApEvent::Stopped { device, id });
         }
         if let Some(Iface {
             ifname,
@@ -511,6 +514,7 @@ impl WpaSupplicant {
             self.interface_removed(&path);
         }
         let mut state = self.lock();
+        state.discoveries.clear();
         state.p2p_capable = false;
         state.ap_capable = false;
         state.iface_caps.clear();
@@ -598,28 +602,33 @@ impl WpaSupplicant {
             _ => return,
         };
         let ap_state = self.lock().ap_active.get(&ifname).copied();
-        if let Some(ap_state) = ap_state {
+        if let Some((id, ap_state)) = ap_state {
             let Ok(proxy) = self.proxy(path.as_str(), INTERFACE).await else {
                 return;
             };
             let Ok(state_str) = proxy.get_property::<String>("State").await else {
                 return;
             };
+            let mut state = self.lock();
+            if state.ap_active.get(&ifname) != Some(&(id, ap_state)) {
+                return;
+            }
             match (ap_state, state_str.as_str()) {
                 (ApState::Starting(freq), "completed") => {
-                    self.lock()
+                    state
                         .ap_active
-                        .insert(ifname.clone(), ApState::Running(freq));
+                        .insert(ifname.clone(), (id, ApState::Running(freq)));
                     self.inner.ap_events.publish(&ApEvent::Started {
+                        id,
                         device: ifname,
                         frequency: freq,
                     });
                 }
                 (ApState::Running(_), "disconnected" | "inactive" | "interface_disabled") => {
-                    self.lock().ap_active.remove(&ifname);
+                    state.ap_active.remove(&ifname);
                     self.inner
                         .ap_events
-                        .publish(&ApEvent::Stopped { device: ifname });
+                        .publish(&ApEvent::Stopped { device: ifname, id });
                 }
                 _ => {}
             }
@@ -630,7 +639,13 @@ impl WpaSupplicant {
         };
         let changed = {
             let mut state = self.lock();
-            if state.links.get(&ifname) == Some(&status) {
+            if state
+                .interfaces
+                .get(path)
+                .is_none_or(|iface| iface.ifname != ifname)
+                || state.ap_active.contains_key(&ifname)
+                || state.links.get(&ifname) == Some(&status)
+            {
                 false
             } else {
                 state.links.insert(ifname.clone(), status.clone());
@@ -961,7 +976,7 @@ impl ApProvider for WpaSupplicant {
         let network: OwnedObjectPath = reply.body().deserialize().map_err(dbus_error)?;
         self.lock()
             .ap_active
-            .insert(device.clone(), ApState::Starting(freq));
+            .insert(device.clone(), (request.id, ApState::Starting(freq)));
         if let Err(error) = proxy
             .call_method("SelectNetwork", &(network.clone(),))
             .await
@@ -979,7 +994,15 @@ impl ApProvider for WpaSupplicant {
     }
 
     async fn stop_ap(&self, device: &InterfaceName) -> PortResult<()> {
-        let was_active = self.lock().ap_active.remove(device).is_some();
+        // Stop only AP resources owned by this adapter. A second StopAp
+        // after the station reconnects must never disconnect that station.
+        {
+            let mut state = self.lock();
+            let Some(ap) = state.ap_active.get_mut(device) else {
+                return Ok(());
+            };
+            ap.1 = ApState::Stopping;
+        }
         let Ok(path) = self.station_path(device) else {
             return Ok(());
         };
@@ -990,8 +1013,9 @@ impl ApProvider for WpaSupplicant {
             Err(error) => return Err(dbus_error(error)),
         }
         self.remove_owned_networks(&path).await?;
-        if was_active {
+        if let Some((id, _)) = self.lock().ap_active.remove(device) {
             self.inner.ap_events.publish(&ApEvent::Stopped {
+                id,
                 device: device.clone(),
             });
         }

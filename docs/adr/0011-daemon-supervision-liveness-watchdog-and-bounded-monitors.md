@@ -14,7 +14,7 @@ Running `kestrel-daemon` as a long-lived system service on headless hosts, lapto
 
 ## Decision
 
-Establish four binding production-supervision invariants across `kestrel-daemon`, `kestrel-api`, `kestrel-wlan-wpa`, `kestrel-wlan-iwd`, `kestrel-l3-networkd`, `kestrel-cli`, and `data/kestrel.service`:
+Establish four binding production-supervision invariants across `kestrel-daemon`, `kestrel-api`, `kestrel-wlan-wpa`, `kestrel-l3-networkd`, `kestrel-cli`, and `data/kestrel.service`:
 
 1. **Active-liveness systemd watchdog (`WatchdogSec=30s`).**
    - `data/kestrel.service` enables `WatchdogSec=30s`.
@@ -25,8 +25,8 @@ Establish four binding production-supervision invariants across `kestrel-daemon`
    - `kestrel_api::Server` monitors `NameOwnerChanged` for `com.hihusky.Kestrel`, D-Bus stream closure, and unexpected termination of its `Sync` task, exposing a cancel-safe `Server::wait_fault()` future. `Server::Drop` aborts all background server tasks so no tasks leak even without an explicit `stop()`.
    - `kestrel-daemon` selects over `SIGTERM`, `SIGINT`, and `server.wait_fault()`. Clean signals perform graceful teardown and exit `0`; a fatal runtime fault performs bounded teardown and exits non-zero so `systemd` restarts the unit and startup sweep reconciles L2/L3 state.
 3. **Bounded, non-blocking, error-resilient signal drains.**
-   - Every `zbus::MessageStream` drain replaces unbounded `mpsc` channels with a bounded `mpsc::channel(CAPACITY)` fed strictly by non-blocking `try_send()` (preserving ADR-0009's zero-deadlock guarantee while bounding memory).
-   - Queue saturation sets an atomic `lagged` flag and wakes the worker to execute full state resynchronization (`discover()` in `kestrel-wlan-wpa`, `attach()` in `kestrel-wlan-iwd`).
+   - Ordered event drains use a bounded queue and non-blocking `try_send()`. The power monitor uses a watch channel carrying the sleep level and cycle count. See [ADR 0015](0015-radio-lifecycle-and-retries.md).
+   - Queue saturation sets an atomic `lagged` flag and wakes the worker to execute full state resynchronization (`discover()` in `kestrel-wlan-wpa`).
    - `kestrel-l3-networkd` watches `NameOwnerChanged` for `org.freedesktop.network1` alongside link property changes, clearing cached link status when `systemd-networkd` departs and immediately triggering reconciliation when it returns.
    - No signal drain may exit on a single `Err` item; malformed stream errors are logged and skipped.
 4. **RAII state guards and CLI safety.**

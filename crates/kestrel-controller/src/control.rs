@@ -337,7 +337,7 @@ impl RadioControl {
     }
 
     pub async fn set_wireless_enabled(&self, enabled: bool) -> Result<(), ControllerError> {
-        ask(&self.tx, |reply| {
+        call(&self.tx, |reply| {
             Request::SetWirelessEnabled(enabled, reply)
         })
         .await

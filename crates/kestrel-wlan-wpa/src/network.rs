@@ -454,6 +454,7 @@ mod tests {
     #[test]
     fn builds_ap_network_args() {
         let req = ApStartRequest {
+            id: kestrel_ports::ap::ApId(1),
             ssid: Ssid::new("hotspot").unwrap(),
             security: HotspotSecurity::Wpa3Personal,
             secret: Some(Secret::new("sae-pass")),

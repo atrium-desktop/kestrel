@@ -294,11 +294,11 @@ async fn profile_lifecycle_and_station_connection() {
     assert_eq!(results[0].5.as_str(), "/", "deleted profile is unlinked");
 
     manager.set_wireless_enabled(false).await.unwrap();
-    eventually("disabled", || async {
-        device.state().await.unwrap() == "disabled"
+    // The two proxies apply their property change signals independently.
+    eventually("device and manager disabled", || async {
+        device.state().await.unwrap() == "disabled" && !manager.wireless_enabled().await.unwrap()
     })
     .await;
-    assert!(!manager.wireless_enabled().await.unwrap());
     env.stop().await;
 }
 
@@ -1483,5 +1483,39 @@ async fn select_and_resolve_respect_hotspot_p2p_and_capability_mismatch() {
         .unwrap()
         .unwrap();
     assert_eq!(selected_ap, "wlan1");
+    env.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn discovery_repeated_dbus_requests_have_one_backend_effect() {
+    use kestrel_testkit::WlanCall;
+
+    let env = Env::start(Arc::new(AllowAll)).await;
+    env.wlan.omit_find_stopped(true);
+    let device = InterfaceName::new("wlan0").unwrap();
+    let p2p = env.client.p2p("wlan0").await.unwrap();
+    assert!(!p2p.finding().await.unwrap());
+    p2p.stop_find().await.unwrap();
+    let (a, b) = tokio::join!(p2p.find(20), p2p.find(20));
+    a.unwrap();
+    b.unwrap();
+    eventually("finding", || async { p2p.finding().await.unwrap() }).await;
+    let (a, b) = tokio::join!(p2p.stop_find(), p2p.stop_find());
+    a.unwrap();
+    b.unwrap();
+    eventually("stopped", || async { !p2p.finding().await.unwrap() }).await;
+    let calls: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, WlanCall::P2pFind(_) | WlanCall::P2pStopFind(_)))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            WlanCall::P2pFind(device.clone()),
+            WlanCall::P2pStopFind(device)
+        ]
+    );
     env.stop().await;
 }

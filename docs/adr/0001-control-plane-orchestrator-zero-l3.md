@@ -11,7 +11,7 @@ Traditional Linux network managers bundle wireless association, DHCPv4/v6 client
 
 1. **Kestrel is strictly a control-plane orchestrator.** No crate in this workspace opens a netlink socket, sends or parses DHCP/RA packets, modifies kernel routing tables, writes sysctls, or edits `/etc/resolv.conf`.
 2. **L3 is declarative.** `kestrel-controller` expresses L3 requirements as an `L3Intent` (`DhcpClient`, `Static`, or `SharedSubnet`) on the `L3Provider` port. `kestrel-l3-networkd` renders runtime `.network` units into `/run/systemd/network`, triggers `Reload` and `ReconfigureLink`, and reads link readiness, addresses, gateways, DNS servers, DHCP leases, and `OnlineState` back from `systemd-networkd`'s `Describe()` JSON.
-3. **L2 is backend-agnostic.** `wpa_supplicant` (`kestrel-wlan-wpa`) and `iwd` (`kestrel-wlan-iwd`) implement the `WlanProvider` (and optional `P2pProvider`) port as stateless executors. Kestrel owns all profile state, priorities, autoconnect policy, and `systemd-creds` encrypted secrets.
+3. **Wireless control.** The production `kestrel-wlan-wpa` adapter implements the wireless ports. Kestrel owns profile state, priorities, autoconnect policy, and encrypted credentials. See [ADR 0016](0016-wireless-provider.md).
 4. **Strict crate boundaries:**
    - `kestrel-model` and `kestrel-machines` have zero async runtime and zero I/O.
    - `kestrel-catalog` depends only on `kestrel-model` and `kestrel-ports`.

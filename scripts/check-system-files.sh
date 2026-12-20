@@ -67,15 +67,24 @@ if busctl --address="unix:path=$WORK/system_bus" call org.freedesktop.DBus /org/
     org.freedesktop.DBus RequestName su com.hihusky.Kestrel 0 >/dev/null 2>&1; then
     fail "a non-root user could own com.hihusky.Kestrel"
 fi
-# Verify the default policy never grants wildcard send_destination and
-# explicitly denies the internal iwd agent interface.
-if xmllint --xpath '//policy[@context="default"]/allow[@send_destination="com.hihusky.Kestrel" and not(@send_interface)]' \
-    data/com.hihusky.Kestrel.conf >/dev/null 2>&1; then
-    fail "default D-Bus policy must not grant wildcard send_destination"
-fi
-xmllint --xpath '//policy[@context="default"]/deny[@send_destination="com.hihusky.Kestrel" and @send_interface="net.connman.iwd.Agent"]' \
-    data/com.hihusky.Kestrel.conf >/dev/null 2>&1 \
-    || fail "default D-Bus policy must deny net.connman.iwd.Agent"
+# Check the complete public API allowlist, including missing interface
+# attributes. Fail closed if the XML query itself fails.
+unexpected=$(xmllint --xpath 'count(//policy[@context="default"]/allow[
+    not(@send_destination="com.hihusky.Kestrel") or
+    not(@send_interface="com.hihusky.Kestrel.Manager" or
+        @send_interface="com.hihusky.Kestrel.Device" or
+        @send_interface="com.hihusky.Kestrel.P2P" or
+        @send_interface="com.hihusky.Kestrel.Hotspot" or
+        @send_interface="com.hihusky.Kestrel.Profile" or
+        @send_interface="com.hihusky.Kestrel.Certificate" or
+        @send_interface="com.hihusky.Kestrel.P2pGroup" or
+        @send_interface="com.hihusky.Kestrel.Session" or
+        @send_interface="org.freedesktop.DBus.Introspectable" or
+        @send_interface="org.freedesktop.DBus.Properties" or
+        @send_interface="org.freedesktop.DBus.ObjectManager" or
+        @send_interface="org.freedesktop.DBus.Peer")
+])' data/com.hihusky.Kestrel.conf)
+[ "$unexpected" = 0 ] || fail "default D-Bus policy grants unexpected access"
 kill "$SYSBUS_PID" 2>/dev/null || true
 SYSBUS_PID=
 
@@ -98,8 +107,6 @@ done
 busctl --address="$ADDRESS" call fi.w1.wpa_supplicant1 /com/hihusky/Kestrel/testing \
     com.hihusky.Kestrel.Testing.FakeWpa AddAccessPoint sss home "correct horse battery" wpa2
 cat > "$WORK/kestrel.toml" <<EOF
-[wireless]
-backend = "wpa-supplicant"
 [l3]
 backend = "none"
 [storage]

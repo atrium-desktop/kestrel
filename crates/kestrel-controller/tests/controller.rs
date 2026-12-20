@@ -14,7 +14,7 @@ use kestrel_controller::{
 };
 use kestrel_model::{
     Bss, CertificatePem, EapMethod, EnterpriseConfig, FailureReason, HotspotConfig,
-    HotspotSecurity, InterfaceName, Ipv6Mode, L3Config, MacAddress, OnlineState, P2pRole,
+    HotspotSecurity, InterfaceName, Ipv6Mode, L3Config, MacAddress, OnlineState, P2pPeer, P2pRole,
     ProfileSecrets, ProfileSecurity, Secret, Security, Ssid, WifiProfile, WpsMethod, WpsPin,
 };
 use kestrel_ports::PortError;
@@ -1201,6 +1201,114 @@ async fn persisted_wireless_off_is_honoured_on_restart() {
 }
 
 #[tokio::test]
+async fn suspend_ends_discovery_and_wake_requires_fresh_peers() {
+    let peer = P2pPeer {
+        address: PEER,
+        name: "display".into(),
+        device_type: None,
+        wfd_subelements: vec![],
+    };
+    let env = start_with(vec![], |wlan, _, _| wlan.set_peers(vec![peer.clone()])).await;
+    let p2p = env.handle.p2p();
+    let radio = env.handle.radio();
+    let name = &env.wlan0;
+    let timeout = Duration::from_secs(30);
+    p2p.find(name, timeout).await.unwrap();
+    eventually("peer discovered", || async {
+        !p2p.peers(name).await.unwrap().is_empty()
+    })
+    .await;
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    let mut events = env.handle.subscribe();
+
+    radio.set_suspended(true).await.unwrap();
+    assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+    assert!(matches!(
+        p2p.find(name, timeout).await,
+        Err(ControllerError::WirelessDisabled)
+    ));
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event|
+        matches!(event, ControllerEvent::PeerLost { device, address: PEER } if device == *name)));
+    env.wlan.emit_p2p(&P2pEvent::PeerFound {
+        device: name.clone(),
+        peer: peer.clone(),
+    });
+    eventually("stop sent", || async {
+        env.wlan
+            .calls()
+            .contains(&WlanCall::P2pStopFind(name.clone()))
+    })
+    .await;
+
+    radio.set_suspended(false).await.unwrap();
+    assert_eq!(p2p.peers(name).await.unwrap(), Vec::<P2pPeer>::new());
+    assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+    p2p.find(name, timeout).await.unwrap();
+    eventually("same peer rediscovered", || async {
+        p2p.peers(name).await.unwrap() == std::slice::from_ref(&peer)
+    })
+    .await;
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    let discovery: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, WlanCall::P2pFind(_) | WlanCall::P2pStopFind(_)))
+        .collect();
+    assert_eq!(
+        discovery,
+        vec![
+            WlanCall::P2pFind(name.clone()),
+            WlanCall::P2pStopFind(name.clone()),
+            WlanCall::P2pFind(name.clone()),
+        ]
+    );
+
+    // Completed searches leave peers in the cache, even when there is
+    // no active operation to stop on the next radio transition.
+    p2p.stop_find(name).await.unwrap();
+    eventually("search stopped", || async {
+        !env.handle.device(name).await.unwrap().p2p_finding
+    })
+    .await;
+    assert_eq!(p2p.peers(name).await.unwrap(), vec![peer]);
+    radio.set_wireless_enabled(false).await.unwrap();
+    radio.set_wireless_enabled(true).await.unwrap();
+    assert_eq!(p2p.peers(name).await.unwrap(), Vec::<P2pPeer>::new());
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn overlapping_radio_blocks_stop_discovery_once() {
+    let env = start_with(vec![], |_, _, _| {}).await;
+    let radio = env.handle.radio();
+    let name = &env.wlan0;
+    let p2p = env.handle.p2p();
+    p2p.find(name, Duration::from_secs(30)).await.unwrap();
+    radio.set_hardware_enabled(false).await.unwrap();
+    assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+    radio.set_wireless_enabled(false).await.unwrap();
+    radio.set_suspended(true).await.unwrap();
+    radio.set_hardware_enabled(true).await.unwrap();
+    radio.set_suspended(false).await.unwrap();
+    assert!(matches!(
+        p2p.find(name, Duration::from_secs(30)).await,
+        Err(ControllerError::WirelessDisabled)
+    ));
+    radio.set_wireless_enabled(true).await.unwrap();
+    p2p.find(name, Duration::from_secs(30)).await.unwrap();
+    assert_eq!(
+        env.wlan
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, WlanCall::P2pStopFind(_)))
+            .count(),
+        1
+    );
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
 async fn hardware_rfkill_and_system_sleep_suspend_without_losing_software_toggle() {
     let profile = home();
     let id = profile.id;
@@ -1545,4 +1653,526 @@ async fn radio_reports_configured_default_device() {
         Some(preferred)
     );
     controller.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_deadline_is_not_renewed_by_duplicates_or_lost_signals() {
+    let env = start_with(vec![], |wlan, _, _| wlan.omit_find_stopped(true)).await;
+    let name = &env.wlan0;
+    let p2p = env.handle.p2p();
+    let timeout = Duration::from_secs(10);
+    for invalid in [
+        Duration::ZERO,
+        Duration::from_millis(1500),
+        Duration::from_secs(601),
+    ] {
+        assert!(matches!(
+            p2p.find(name, invalid).await,
+            Err(ControllerError::InvalidArgument(_))
+        ));
+    }
+    p2p.stop_find(name).await.unwrap();
+    p2p.find(name, timeout).await.unwrap();
+    tokio::time::advance(Duration::from_millis(900)).await;
+    p2p.find(name, timeout).await.unwrap();
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    eventually("bounded discovery expired", || async {
+        !env.handle.device(name).await.unwrap().p2p_finding && env.wlan.discovery_id(name).is_none()
+    })
+    .await;
+    p2p.stop_find(name).await.unwrap();
+    let calls: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, WlanCall::P2pFind(_) | WlanCall::P2pStopFind(_)))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            WlanCall::P2pFind(name.clone()),
+            WlanCall::P2pStopFind(name.clone())
+        ]
+    );
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn discovery_failed_commands_allow_retry_without_station_disruption() {
+    let profile = home();
+    let id = profile.id;
+    let env = start_with(vec![profile], |wlan, _, secrets| {
+        wlan.set_visible(vec![bss("home")]);
+        secrets.insert(id, "secret123");
+        wlan.omit_find_stopped(true);
+    })
+    .await;
+    wait_connected(&env).await;
+    let before = env.wlan.calls().len();
+    let p2p = env.handle.p2p();
+    let name = &env.wlan0;
+    let timeout = Duration::from_secs(10);
+    let failure = PortError::Unavailable("supplicant unavailable".into());
+    env.wlan.fail_next_find(failure.clone());
+    assert_eq!(
+        p2p.find(name, timeout).await,
+        Err(ControllerError::Backend(failure.clone()))
+    );
+    assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+    p2p.find(name, timeout).await.unwrap();
+    env.wlan.fail_next_stop_find(failure.clone());
+    assert_eq!(
+        p2p.stop_find(name).await,
+        Err(ControllerError::Backend(failure))
+    );
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    p2p.stop_find(name).await.unwrap();
+    assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+    assert_eq!(station_state(&env).await, "connected");
+    assert!(!env.wlan.calls()[before..].iter().any(|call| matches!(
+        call,
+        WlanCall::Disconnect(_) | WlanCall::Connect { .. } | WlanCall::Sweep
+    )));
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn discovery_delayed_stop_cannot_cancel_replacement_or_other_radio() {
+    let env = start_with(vec![], |wlan, _, _| {
+        wlan.add_device("wlan1");
+    })
+    .await;
+    let primary = &env.wlan0;
+    let other = InterfaceName::new("wlan1").unwrap();
+    let p2p = env.handle.p2p();
+    let ttl = Duration::from_secs(30);
+    p2p.find(primary, ttl).await.unwrap();
+    p2p.find(&other, ttl).await.unwrap();
+    let old = env.wlan.discovery_id(primary).unwrap();
+    env.wlan.remove_device(primary);
+    eventually("device removed", || async {
+        env.handle.device(primary).await.is_err()
+    })
+    .await;
+    env.wlan.add_device("wlan0");
+    eventually("device returned", || async {
+        env.handle.device(primary).await.is_ok()
+    })
+    .await;
+    p2p.find(primary, ttl).await.unwrap();
+    let new = env.wlan.discovery_id(primary).unwrap();
+    assert_ne!(old, new);
+    // Use the second radio's stop as a barrier on the ordered event stream.
+    let other_id = env.wlan.discovery_id(&other).unwrap();
+    for (device, id) in [(primary, old), (primary, old), (&other, other_id)] {
+        env.wlan.emit_p2p(&P2pEvent::FindStopped {
+            device: device.clone(),
+            id,
+        });
+    }
+    eventually("second search stopped", || async {
+        !env.handle.device(&other).await.unwrap().p2p_finding
+    })
+    .await;
+    assert!(env.handle.device(primary).await.unwrap().p2p_finding);
+    env.controller.shutdown().await;
+    assert_eq!(env.wlan.discovery_id(primary), None);
+}
+
+#[tokio::test]
+async fn discovery_survives_all_orders_of_overlapping_power_transitions() {
+    use kestrel_controller::RadioControl;
+    #[derive(Clone, Copy, Debug)]
+    enum Block {
+        Sleep,
+        Hardware,
+        Software,
+    }
+    use Block::{Hardware, Sleep, Software};
+    async fn apply(radio: &RadioControl, block: Block, blocked: bool) {
+        match block {
+            Sleep => radio.set_suspended(blocked).await.unwrap(),
+            Hardware => radio.set_hardware_enabled(!blocked).await.unwrap(),
+            Software => radio.set_wireless_enabled(!blocked).await.unwrap(),
+        }
+    }
+    let orders = [
+        [Sleep, Hardware, Software],
+        [Sleep, Software, Hardware],
+        [Software, Sleep, Hardware],
+        [Software, Hardware, Sleep],
+        [Hardware, Software, Sleep],
+        [Hardware, Sleep, Software],
+    ];
+    let env = start_with(vec![], |_, _, _| {}).await;
+    let radio = env.handle.radio();
+    let p2p = env.handle.p2p();
+    let name = &env.wlan0;
+    let ttl = Duration::from_secs(30);
+    p2p.find(name, ttl).await.unwrap();
+    for down in orders {
+        for up in orders {
+            let before = env.wlan.calls().len();
+            for block in down {
+                apply(&radio, block, true).await;
+                apply(&radio, block, true).await;
+                assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+                p2p.stop_find(name).await.unwrap();
+            }
+            for (i, block) in up.into_iter().enumerate() {
+                apply(&radio, block, false).await;
+                apply(&radio, block, false).await;
+                if i < 2 {
+                    assert_eq!(
+                        p2p.find(name, ttl).await,
+                        Err(ControllerError::WirelessDisabled)
+                    );
+                }
+            }
+            assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+            p2p.find(name, ttl).await.unwrap();
+            let calls: Vec<_> = env
+                .wlan
+                .calls()
+                .into_iter()
+                .skip(before)
+                .filter(|call| matches!(call, WlanCall::P2pFind(_) | WlanCall::P2pStopFind(_)))
+                .collect();
+            assert_eq!(
+                calls,
+                [
+                    WlanCall::P2pStopFind(name.clone()),
+                    WlanCall::P2pFind(name.clone())
+                ],
+                "{down:?} then {up:?}"
+            );
+        }
+    }
+    env.controller.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_accepts_periodic_cast_renewal_and_preserves_deadline_on_failure() {
+    let env = start_with(vec![], |_, _, _| {}).await;
+    let name = &env.wlan0;
+    let p2p = env.handle.p2p();
+    let timeout = Duration::from_secs(30);
+    p2p.find(name, timeout).await.unwrap();
+    let first = env.wlan.discovery_id(name).unwrap();
+    tokio::time::advance(Duration::from_secs(25)).await;
+    p2p.find(name, timeout).await.unwrap();
+    let second = env.wlan.discovery_id(name).unwrap();
+    assert_ne!(first, second);
+    env.wlan.emit_p2p(&P2pEvent::FindStopped {
+        device: name.clone(),
+        id: first,
+    });
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    assert_eq!(env.wlan.discovery_id(name), Some(second));
+    env.wlan
+        .fail_next_find(PortError::Busy("radio busy".into()));
+    assert!(p2p.find(name, timeout).await.is_err());
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    tokio::time::advance(Duration::from_secs(25)).await;
+    eventually("original renewal expired", || async {
+        !env.handle.device(name).await.unwrap().p2p_finding
+    })
+    .await;
+    env.controller.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_lost_acknowledgement_is_bounded_and_cleaned_up_before_retry() {
+    let env = start_with(vec![], |wlan, _, _| wlan.stall_next_find_reply()).await;
+    let name = &env.wlan0;
+    let p2p = env.handle.p2p();
+    let ttl = Duration::from_secs(30);
+    let start = tokio::time::Instant::now();
+    let (a, b) = tokio::join!(p2p.find(name, ttl), p2p.find(name, ttl));
+    assert_eq!(a, b);
+    assert!(matches!(
+        a,
+        Err(ControllerError::Backend(PortError::Timeout(_)))
+    ));
+    assert!(start.elapsed() < ttl);
+    assert!(!env.handle.device(name).await.unwrap().p2p_finding);
+    p2p.find(name, ttl).await.unwrap();
+    let calls: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, WlanCall::P2pFind(_) | WlanCall::P2pStopFind(_)))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            WlanCall::P2pFind(name.clone()),
+            WlanCall::P2pStopFind(name.clone()),
+            WlanCall::P2pFind(name.clone()),
+        ]
+    );
+    assert!(env.handle.device(name).await.unwrap().p2p_finding);
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn lifecycle_wireless_write_failure_can_be_retried_without_replaying_disconnect() {
+    let profile = home();
+    let id = profile.id;
+    let env = start_with(vec![profile], |wlan, _, secrets| {
+        wlan.set_visible(vec![bss("home")]);
+        secrets.insert(id, "correct horse battery staple");
+    })
+    .await;
+    wait_connected(&env).await;
+    let radio = env.handle.radio();
+    let failure = PortError::Unavailable("read-only store".into());
+    env.state.fail_next_write(failure.clone());
+    assert_eq!(
+        radio.set_wireless_enabled(false).await,
+        Err(ControllerError::Backend(failure))
+    );
+    assert!(!radio.wireless_enabled().await.unwrap());
+    assert_eq!(env.state.get(), None);
+    radio.set_wireless_enabled(false).await.unwrap();
+    radio.set_wireless_enabled(false).await.unwrap();
+    assert_eq!(env.state.get(), Some(false));
+    env.controller.shutdown().await;
+    assert_eq!(
+        env.wlan
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, WlanCall::Disconnect(_)))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn lifecycle_hotspot_restart_rejects_stale_events_and_overlapping_discovery() {
+    use kestrel_ports::ap::ApEvent;
+    let env = start_with(vec![], |wlan, _, _| wlan.set_auto_ap(false)).await;
+    let name = &env.wlan0;
+    let ap = env.handle.hotspot();
+    let p2p = env.handle.p2p();
+    let config = HotspotConfig {
+        ssid: Ssid::new("lab").unwrap(),
+        frequency: None,
+        security: HotspotSecurity::Open,
+        hidden: false,
+    };
+    p2p.find(name, Duration::from_secs(30)).await.unwrap();
+    assert!(matches!(
+        ap.start(name, config.clone(), None).await,
+        Err(ControllerError::Busy(_))
+    ));
+    p2p.stop_find(name).await.unwrap();
+    ap.start(name, config.clone(), None).await.unwrap();
+    eventually("first AP issued", || async {
+        env.wlan.ap_id(name).is_some()
+    })
+    .await;
+    let first = env.wlan.ap_id(name).unwrap();
+    ap.stop(name).await.unwrap();
+    ap.start(name, config, None).await.unwrap();
+    eventually("new AP issued", || async {
+        env.wlan.ap_id(name).is_some_and(|id| id != first)
+    })
+    .await;
+    let second = env.wlan.ap_id(name).unwrap();
+    env.wlan.emit_ap(&ApEvent::Started {
+        device: name.clone(),
+        id: first,
+        frequency: 2412,
+    });
+    env.wlan.emit_ap(&ApEvent::Stopped {
+        device: name.clone(),
+        id: first,
+    });
+    env.wlan.emit_ap(&ApEvent::Started {
+        device: name.clone(),
+        id: second,
+        frequency: 5180,
+    });
+    eventually("replacement AP active", || async {
+        env.handle.device(name).await.unwrap().hotspot.state == "active"
+    })
+    .await;
+    assert_eq!(
+        env.handle.device(name).await.unwrap().hotspot.frequency,
+        Some(5180)
+    );
+    assert_eq!(
+        env.l3
+            .history()
+            .iter()
+            .filter(|(_, intent)| intent.is_some())
+            .count(),
+        1
+    );
+    let before = env.wlan.calls().len();
+    env.handle.radio().set_suspended(true).await.unwrap();
+    env.handle.radio().set_suspended(true).await.unwrap();
+    env.controller.shutdown().await;
+    assert!(
+        !env.wlan.calls()[before..]
+            .iter()
+            .any(|call| matches!(call, WlanCall::StartScan(_)))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn lifecycle_same_name_hotplug_does_not_inherit_association_timer() {
+    let mut profile = home();
+    profile.autoconnect = false;
+    let id = profile.id;
+    let env = start_with(vec![profile], |wlan, _, secrets| {
+        wlan.set_auto_associate(false);
+        secrets.insert(id, "correct horse battery staple");
+    })
+    .await;
+    let name = &env.wlan0;
+    let station = env.handle.station();
+    station.connect(name, id).await.unwrap();
+    tokio::time::advance(Duration::from_secs(20)).await;
+    env.wlan.remove_device(name);
+    eventually("device removed", || async {
+        env.handle.device(name).await.is_err()
+    })
+    .await;
+    env.wlan.add_device("wlan0");
+    eventually("device added", || async {
+        env.handle.device(name).await.is_ok()
+    })
+    .await;
+    station.connect(name, id).await.unwrap();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(station_state(&env).await, "associating");
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn lifecycle_session_teardown_precedes_the_next_negotiation() {
+    let env = start_with(vec![], |_, _, _| {}).await;
+    let p2p = env.handle.p2p();
+    for _ in 0..16 {
+        let id = p2p
+            .connect(&env.wlan0, PEER, WpsMethod::PushButton, None, false)
+            .await
+            .unwrap();
+        p2p.close_session(id).await.unwrap();
+    }
+    env.controller.shutdown().await;
+    let effects: Vec<_> = env
+        .wlan
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            WlanCall::P2pConnect { .. } => Some(true),
+            WlanCall::P2pCancel(_) => Some(false),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(effects, [true, false].repeat(16));
+}
+
+#[derive(Debug, Default)]
+struct DelayedAgent {
+    requested: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+    answered: tokio::sync::Notify,
+}
+
+impl DelayedAgent {
+    async fn pause(&self) {
+        self.requested.notify_one();
+        self.resume.notified().await;
+        self.answered.notify_one();
+    }
+
+    async fn wait_for(signal: &tokio::sync::Notify) {
+        tokio::time::timeout(Duration::from_secs(3), signal.notified())
+            .await
+            .expect("agent signal");
+    }
+}
+
+#[async_trait]
+impl Agent for DelayedAgent {
+    async fn request_secret(&self, _: SecretRequest) -> Option<Secret> {
+        self.pause().await;
+        Some(Secret::new("late password".to_owned()))
+    }
+
+    async fn authorize_peer(&self, _: PeerRequest) -> Option<WpsMethod> {
+        self.pause().await;
+        Some(WpsMethod::PushButton)
+    }
+
+    async fn display_pin(&self, _: PinDisplay) {}
+}
+
+#[tokio::test]
+async fn lifecycle_sleep_invalidates_incoming_authorization_and_permits_a_fresh_request() {
+    let env = start_with(vec![], |_, _, _| {}).await;
+    let agent = Arc::new(DelayedAgent::default());
+    let radio = env.handle.radio();
+    radio.set_agent(Some(agent.clone())).await.unwrap();
+    let request = P2pEvent::NegotiationRequest {
+        device: env.wlan0.clone(),
+        peer: PEER,
+        method: RequestedMethod::PushButton,
+    };
+    env.wlan.emit_p2p(&request);
+    DelayedAgent::wait_for(&agent.requested).await;
+    radio.set_suspended(true).await.unwrap();
+    radio.set_suspended(false).await.unwrap();
+    agent.resume.notify_one();
+    DelayedAgent::wait_for(&agent.answered).await;
+    assert_eq!(env.handle.p2p().sessions().await.unwrap().len(), 0);
+    env.wlan.emit_p2p(&request);
+    DelayedAgent::wait_for(&agent.requested).await;
+    agent.resume.notify_one();
+    eventually("fresh incoming session", || async {
+        env.handle.p2p().sessions().await.unwrap().len() == 1
+    })
+    .await;
+    env.controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn lifecycle_replacing_an_agent_invalidates_its_pending_secret() {
+    let mut profile = home();
+    profile.autoconnect = false;
+    let id = profile.id;
+    let env = start_with(vec![profile], |wlan, _, _| {
+        wlan.set_visible(vec![bss("home")]);
+    })
+    .await;
+    let agent = Arc::new(DelayedAgent::default());
+    env.handle
+        .radio()
+        .set_agent(Some(agent.clone()))
+        .await
+        .unwrap();
+    env.handle.station().connect(&env.wlan0, id).await.unwrap();
+    DelayedAgent::wait_for(&agent.requested).await;
+    let replacement = Arc::new(TestAgent::default());
+    *replacement.secret.lock().unwrap() = Some("replacement password".into());
+    env.handle
+        .radio()
+        .set_agent(Some(replacement.clone()))
+        .await
+        .unwrap();
+    agent.resume.notify_one();
+    DelayedAgent::wait_for(&agent.answered).await;
+    assert!(!env.secrets.contains(id));
+    env.handle.station().connect(&env.wlan0, id).await.unwrap();
+    wait_connected(&env).await;
+    assert_eq!(replacement.secret_requests.load(Ordering::SeqCst), 1);
+    assert!(env.secrets.contains(id));
+    env.controller.shutdown().await;
 }

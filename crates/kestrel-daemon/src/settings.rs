@@ -25,16 +25,6 @@ pub(crate) enum SettingsError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum WirelessBackend {
-    /// `wpa_supplicant` if it is on the bus, else iwd.
-    #[default]
-    Auto,
-    WpaSupplicant,
-    Iwd,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
 pub(crate) enum L3Backend {
     #[default]
     Networkd,
@@ -65,7 +55,6 @@ pub(crate) enum Authorization {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Wireless {
-    pub(crate) backend: WirelessBackend,
     pub(crate) enabled: bool,
     pub(crate) default_device: Option<InterfaceName>,
 }
@@ -73,7 +62,6 @@ pub(crate) struct Wireless {
 impl Default for Wireless {
     fn default() -> Self {
         Self {
-            backend: WirelessBackend::Auto,
             enabled: true,
             default_device: None,
         }
@@ -293,7 +281,6 @@ mod tests {
     #[test]
     fn missing_file_means_defaults() {
         let settings = Settings::load(Path::new("/nonexistent/kestrel.toml")).unwrap();
-        assert_eq!(settings.wireless.backend, WirelessBackend::Auto);
         assert_eq!(settings.wireless.default_device, None);
         assert_eq!(settings.api.authorization, Authorization::Polkit);
         assert_eq!(settings.storage.secret_backend, SecretBackend::SystemdCreds);
@@ -304,7 +291,6 @@ mod tests {
         let settings = parse(
             r#"
             [wireless]
-            backend = "iwd"
             enabled = false
             [l3]
             backend = "none"
@@ -325,7 +311,6 @@ mod tests {
         let settings = parse(
             r#"
             [wireless]
-            backend = "iwd"
             default_device = "wlp3s0"
             [storage]
             secret_backend = "systemd-creds-user"
@@ -337,7 +322,6 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert_eq!(settings.wireless.backend, WirelessBackend::Iwd);
         assert_eq!(
             settings
                 .wireless
@@ -372,7 +356,13 @@ mod tests {
         assert!(parse("[timeouts]\nscan = 0\n").is_err());
         assert!(parse("[timeouts]\nagent = 121\n").is_err());
         assert!(parse("[nonsense]\n").is_err());
-        assert!(parse("[wireless]\nbackend = \"connman\"\n").is_err());
+        for value in ["auto", "wpa-supplicant"] {
+            let error = parse(&format!("[wireless]\nbackend = \"{value}\"\n")).unwrap_err();
+            assert!(
+                error.to_string().contains("unknown field `backend`"),
+                "{error}"
+            );
+        }
         assert!(parse("[wireless]\ndefault_device = \"\"\n").is_err());
         assert!(parse("[wireless]\ndefault_device = \"eth/0\"\n").is_err());
         assert!(parse("[wireless]\ndefault_device = \"abcdefghijklmnop\"\n").is_err());

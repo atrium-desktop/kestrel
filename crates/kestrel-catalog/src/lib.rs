@@ -263,7 +263,22 @@ impl Catalog {
     /// agent input did not satisfy the profile's requirements or could not be
     /// sealed.
     pub async fn supply_agent_secret(&self, profile_id: ProfileId, secret: Secret) -> bool {
+        self.supply_agent_secret_if(profile_id, secret, || true)
+            .await
+    }
+
+    /// Check the prompt's lifetime after waiting for earlier writers. Once
+    /// admitted, the write runs to completion even if the agent goes away.
+    pub async fn supply_agent_secret_if(
+        &self,
+        profile_id: ProfileId,
+        secret: Secret,
+        current: impl FnOnce() -> bool,
+    ) -> bool {
         let _guard = self.inner.write_lock.lock().await;
+        if !current() {
+            return false;
+        }
         let Ok(profile) = self.profile(profile_id) else {
             return false;
         };
@@ -400,12 +415,11 @@ impl Catalog {
                 .map_err(CatalogError::Storage)?;
         }
         if let Err(error) = self.inner.stores.profiles.save(&profile).await {
-            let _ = self
-                .inner
-                .stores
-                .secrets
-                .delete(SecretKey::Profile(profile.id))
-                .await;
+            if secrets.is_some() {
+                return Err(self
+                    .rollback_secret(SecretKey::Profile(profile.id), None, error)
+                    .await);
+            }
             return Err(CatalogError::Storage(error));
         }
 
@@ -417,6 +431,37 @@ impl Catalog {
         }
         self.emit(CatalogEvent::ProfileAdded(profile));
         Ok(id)
+    }
+
+    // A failed snapshot must never be interpreted as an absent credential.
+    async fn previous_secret(
+        &self,
+        key: SecretKey,
+    ) -> Result<Option<ProfileSecrets>, CatalogError> {
+        self.inner
+            .stores
+            .secrets
+            .get(key)
+            .await
+            .map_err(CatalogError::Storage)
+    }
+
+    async fn rollback_secret(
+        &self,
+        key: SecretKey,
+        previous: Option<&ProfileSecrets>,
+        error: PortError,
+    ) -> CatalogError {
+        let restored = match previous {
+            Some(bundle) => self.inner.stores.secrets.set(key, bundle).await,
+            None => self.inner.stores.secrets.delete(key).await,
+        };
+        match restored {
+            Ok(()) => CatalogError::Storage(error),
+            Err(rollback) => CatalogError::Storage(PortError::Backend(format!(
+                "metadata save failed ({error}), credential rollback failed ({rollback})"
+            ))),
+        }
     }
 
     pub async fn update_profile(
@@ -464,8 +509,19 @@ impl Catalog {
         let previous_secret = if secrets == SecretUpdate::Keep {
             None
         } else {
-            self.inner.stores.secrets.get(key).await.ok().flatten()
+            self.previous_secret(key).await?
         };
+
+        match &secrets {
+            SecretUpdate::Set(value) if previous_secret.as_ref() == Some(value) => {
+                secrets = SecretUpdate::Keep;
+            }
+            SecretUpdate::Clear if previous_secret.is_none() => secrets = SecretUpdate::Keep,
+            _ => {}
+        }
+        if profile == existing && secrets == SecretUpdate::Keep {
+            return Ok(());
+        }
 
         if let SecretUpdate::Set(value) = &secrets {
             self.inner
@@ -485,14 +541,9 @@ impl Catalog {
 
         if let Err(error) = self.inner.stores.profiles.save(&profile).await {
             if secrets != SecretUpdate::Keep {
-                match previous_secret {
-                    Some(prev) => {
-                        let _ = self.inner.stores.secrets.set(key, &prev).await;
-                    }
-                    None => {
-                        let _ = self.inner.stores.secrets.delete(key).await;
-                    }
-                }
+                return Err(self
+                    .rollback_secret(key, previous_secret.as_ref(), error)
+                    .await);
             }
             return Err(CatalogError::Storage(error));
         }
@@ -527,6 +578,9 @@ impl Catalog {
     pub async fn mark_profile_connected(&self, id: ProfileId, at: u64) -> Result<(), CatalogError> {
         let _guard = self.inner.write_lock.lock().await;
         let mut profile = self.profile(id)?;
+        if profile.last_connected == Some(at) {
+            return Ok(());
+        }
         profile.last_connected = Some(at);
         self.inner
             .stores
@@ -639,7 +693,7 @@ impl Catalog {
             .find(|g| g.ssid == ssid && g.go_address == go_address && g.role == role)
             .cloned();
         let is_new = existing.is_none();
-        let group = if let Some(mut group) = existing {
+        let group = if let Some(mut group) = existing.clone() {
             group.peer = group.peer.or(peer);
             group.last_connected = Some(at);
             group
@@ -684,22 +738,26 @@ impl Catalog {
         let previous_secret = if is_new {
             None
         } else {
-            self.inner.stores.secrets.get(key).await.ok().flatten()
+            self.previous_secret(key).await?
         };
-        self.inner
-            .stores
-            .secrets
-            .set(key, &ProfileSecrets::from_passphrase(psk))
-            .await
-            .map_err(CatalogError::Storage)?;
+        let bundle = ProfileSecrets::from_passphrase(psk);
+        let changed_secret = previous_secret.as_ref() != Some(&bundle);
+        if !changed_secret && existing.as_ref() == Some(&group) {
+            return Ok(group);
+        }
+        if changed_secret {
+            self.inner
+                .stores
+                .secrets
+                .set(key, &bundle)
+                .await
+                .map_err(CatalogError::Storage)?;
+        }
         if let Err(error) = self.inner.stores.p2p_groups.save(&group).await {
-            match previous_secret {
-                Some(prev) => {
-                    let _ = self.inner.stores.secrets.set(key, &prev).await;
-                }
-                None => {
-                    let _ = self.inner.stores.secrets.delete(key).await;
-                }
+            if changed_secret {
+                return Err(self
+                    .rollback_secret(key, previous_secret.as_ref(), error)
+                    .await);
             }
             return Err(CatalogError::Storage(error));
         }
@@ -757,6 +815,108 @@ mod tests {
         })
         .await
         .expect("catalog opens")
+    }
+
+    #[tokio::test]
+    async fn replayed_profile_and_timestamp_do_not_publish_or_rewrite() {
+        let catalog = open_catalog().await;
+        let profile = WifiProfile::new(Ssid::new("open").unwrap(), ProfileSecurity::Open);
+        let id = catalog.add_profile(profile.clone(), None).await.unwrap();
+        let mut events = catalog.subscribe();
+        let before = catalog.profile_revision();
+        catalog
+            .update_profile(profile, SecretUpdate::Keep)
+            .await
+            .unwrap();
+        catalog.mark_profile_connected(id, 100).await.unwrap();
+        catalog.mark_profile_connected(id, 100).await.unwrap();
+        assert_eq!(catalog.profile_revision(), before + 1);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CatalogEvent::ProfileChanged(_))
+        ));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_snapshots_and_metadata_writes_preserve_credentials_and_revision() {
+        let profiles = MemoryProfiles::default();
+        let secrets = MemorySecrets::default();
+        let groups = MemoryP2pGroups::default();
+        let catalog = Catalog::open(CatalogStores {
+            profiles: Arc::new(profiles.clone()),
+            secrets: Arc::new(secrets.clone()),
+            certs: Arc::new(MemoryCerts::default()),
+            p2p_groups: Arc::new(groups.clone()),
+        })
+        .await
+        .unwrap();
+        let mut profile =
+            WifiProfile::new(Ssid::new("home").unwrap(), ProfileSecurity::WpaPersonal);
+        let old = ProfileSecrets::from_passphrase(Secret::new("first-password"));
+        let id = catalog
+            .add_profile(profile.clone(), Some(old.clone()))
+            .await
+            .unwrap();
+        let before = catalog.profile_revision();
+        let mut events = catalog.subscribe();
+        profile.priority += 1;
+        let failure = PortError::Unavailable("simulated storage outage".into());
+        secrets.fail_next_get(failure.clone());
+        profiles.fail_next_save(failure.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                catalog
+                    .update_profile(profile.clone(), SecretUpdate::Clear)
+                    .await,
+                Err(CatalogError::Storage(failure.clone()))
+            );
+            assert_eq!(
+                catalog
+                    .load_secret(SecretKey::Profile(id))
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                Some(&old)
+            );
+            assert_eq!(catalog.profile_revision(), before);
+            assert!(events.try_recv().is_err());
+        }
+        let mut group = FormedP2pGroup {
+            role: P2pRole::GroupOwner,
+            ssid: Ssid::new("DIRECT-ab").unwrap(),
+            go_address: MacAddress::from_octets([2, 0, 0, 0, 0, 2]),
+            peer: None,
+            fallback_name: "test".into(),
+            psk: Secret::new("initial-psk"),
+            at: 10,
+        };
+        let saved = catalog.save_formed_p2p_group(group.clone()).await.unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CatalogEvent::P2pGroupAdded(_))
+        ));
+        groups.fail_next_save(failure.clone());
+        catalog.save_formed_p2p_group(group.clone()).await.unwrap();
+        group.psk = Secret::new("rotated-psk");
+        secrets.fail_next_get(failure.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                catalog.save_formed_p2p_group(group.clone()).await,
+                Err(CatalogError::Storage(failure.clone()))
+            );
+            assert!(events.try_recv().is_err());
+        }
+        let key = SecretKey::P2pGroup(saved.id);
+        assert_eq!(
+            catalog.load_secret(key).await.unwrap().unwrap().passphrase,
+            Some(Secret::new("initial-psk"))
+        );
+        catalog.save_formed_p2p_group(group).await.unwrap();
+        assert_eq!(
+            catalog.load_secret(key).await.unwrap().unwrap().passphrase,
+            Some(Secret::new("rotated-psk"))
+        );
     }
 
     #[tokio::test]

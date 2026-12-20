@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
 # Hardware smoke test: kestrel-daemon against a real radio, the real
-# wpa_supplicant (or iwd), and the system's systemd-networkd.
+# wpa_supplicant, and the system's systemd-networkd.
 #
 # DESTRUCTIVE: it takes the interface away from NetworkManager for the
 # duration and restores it afterwards. Run it from a console or over a
@@ -24,21 +24,19 @@ Options:
   -i, --interface NAME   wireless interface (required)
   -s, --ssid SSID        test network (required)
       --security MODE    open | owe | wpa-personal | wpa3-personal (default wpa-personal)
-  -b, --backend NAME     wpa-supplicant | iwd (default wpa-supplicant)
       --artifacts DIR    where logs and evidence go (default: ./hw-artifacts-<time>)
       --keep-manager     do not stop NetworkManager (quick check only)
       --yes              confirm you understand the interface is taken over
 EOF
 }
 
-IFACE= SSID= SECURITY=wpa-personal BACKEND=wpa-supplicant YES=0 KEEP=0
+IFACE= SSID= SECURITY=wpa-personal YES=0 KEEP=0
 ARTIFACTS="$PWD/hw-artifacts-$(date +%Y%m%d-%H%M%S)"
 while [ $# -gt 0 ]; do
     case "$1" in
         -i|--interface) IFACE=$2; shift 2 ;;
         -s|--ssid) SSID=$2; shift 2 ;;
         --security) SECURITY=$2; shift 2 ;;
-        -b|--backend) BACKEND=$2; shift 2 ;;
         --artifacts) ARTIFACTS=$2; shift 2 ;;
         --keep-manager) KEEP=1; shift ;;
         --yes) YES=1; shift ;;
@@ -77,8 +75,6 @@ trap restore EXIT
 
 [ "$KEEP" = 1 ] || [ "$NM_WAS_ACTIVE" = 0 ] || sudo systemctl stop NetworkManager 2>/dev/null || true
 cat > "$ARTIFACTS/kestrel.toml" <<EOF
-[wireless]
-backend = "$BACKEND"
 [storage]
 profiles = "$STATE/profiles"
 secrets = "$STATE/secrets"

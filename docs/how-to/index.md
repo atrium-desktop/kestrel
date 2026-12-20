@@ -8,7 +8,7 @@ Task-oriented procedures for end users, system administrators, and desktop/scrip
 
 | Guide | What it covers |
 | :--- | :--- |
-| [Install, Switch Backends, and Uninstall](install-and-migrate.md) | Prerequisites, `make install` layout, `systemd-tmpfiles` and `systemd-creds`, configuring `wpa_supplicant` or `iwd`, migrating from NetworkManager/ConnMan, `.network.d/` drop-ins, and uninstalling cleanly. |
+| [Install, Migrate, and Uninstall](install-and-migrate.md) | Prerequisites, `make install` layout, `systemd-tmpfiles` and `systemd-creds`, configuring `wpa_supplicant`, migrating from NetworkManager/ConnMan, `.network.d/` drop-ins, and uninstalling cleanly. |
 
 ## Wireless Workflows
 

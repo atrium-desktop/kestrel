@@ -40,7 +40,6 @@ kestrel-model = { path = "crates/kestrel-model" }
 kestrel-ports = { path = "crates/kestrel-ports" }
 kestrel-store = { path = "crates/kestrel-store" }
 kestrel-testkit = { path = "crates/kestrel-testkit" }
-kestrel-wlan-iwd = { path = "crates/kestrel-wlan-iwd" }
 kestrel-wlan-wpa = { path = "crates/kestrel-wlan-wpa" }
 
 [workspace.lints.rust]
