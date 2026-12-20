@@ -1,11 +1,19 @@
 # Roadmap
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 A milestone is done when its code, tests (unit, property, adapter, API, e2e
 where applicable), and docs are complete. Anything that needs real radios is
 marked **needs hardware** until [the hardware gate](docs/hardware-validation.md)
 has been run with evidence kept.
+
+## v0.0.10: Wireless provider and radio recovery
+
+- Use wpa_supplicant for station, hotspot and Wi-Fi Direct connections.
+  Remove the iwd backend.
+- Notify the supplicant of sleep and resume, and manage Wi-Fi Direct
+  discovery across radio power transitions.
+- Resume behavior on real radios **needs hardware** verification.
 
 ## v0.0.9: Wi-Fi Direct client channels and release packaging
 
